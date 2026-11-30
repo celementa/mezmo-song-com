@@ -40,7 +40,7 @@ export function UpsellSpeedStep(p: StepProps & { onAccept: () => void; afterPaym
   // выполнено, нельзя.
   const disabled = Object.keys(p.order.extraPrices).length > 0 && price <= 0
   useEffect(() => {
-    if (disabled) p.onNext()
+    if (disabled) p.onNext(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [disabled])
   if (disabled) return null
@@ -107,7 +107,6 @@ export function UpsellSpeedStep(p: StepProps & { onAccept: () => void; afterPaym
  * продолжается со следующего шага.
  */
 export function PaymentStep(p: StepProps & { start: (mode: PaymentMode) => Promise<PaymentStart>; onPaid: () => void }) {
-  const tr = useTr()
   const extrasSum = p.order.extras.reduce((sum, id) => sum + (p.order.extraPrices[id] ?? 0), 0)
   const total = p.order.paymentAmount ?? p.price + extrasSum
 
@@ -116,13 +115,16 @@ export function PaymentStep(p: StepProps & { start: (mode: PaymentMode) => Promi
       shell={shellProps(p)}
       amount={total}
       currency={p.currency}
+      orderRef={p.order.orderId}
       provider={p.provider}
       legalEntity={p.order.paymentBranch ? legalEntityForBranch(p.order.paymentBranch) : undefined}
       original={p.originalPrice}
       perMonth={p.order.paymentPlan === 'subscription'}
-      summary={
-        p.form.email ? <p>{tr(`Ссылка на песню придёт на ${p.form.email}`, `The song link will be sent to ${p.form.email}`)}</p> : null
-      }
+      offerAgreed={p.offerAgreed}
+      dataAgreed={p.dataAgreed}
+      onOfferAgreedChange={p.onOfferAgreedChange}
+      onDataAgreedChange={p.onDataAgreedChange}
+      consentsMoved={p.consentsMoved}
       start={(mode) => {
         p.track(p.stepId, p.stepIndex, 'submit', { total })
         return p.start(mode)
@@ -147,7 +149,7 @@ export function UpsellSubscriptionStep(
   // «subscribe» ответил бы 503, а человек уже заплатил за песню. Пропускаем шаг.
   const unsupported = !canSellSubscription(p.provider)
   useEffect(() => {
-    if (unsupported) p.onNext()
+    if (unsupported) p.onNext(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [unsupported])
   if (unsupported) return null
@@ -237,7 +239,7 @@ export function UpsellStemsStep(p: StepProps & { onAccept: () => void }) {
     p.currency === 'USD' ||
     (Object.keys(p.order.extraPrices).length > 0 && (p.order.extraPrices.stems ?? 0) <= 0)
   useEffect(() => {
-    if (stemsDisabled) p.onNext()
+    if (stemsDisabled) p.onNext(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stemsDisabled])
   if (stemsDisabled) return null

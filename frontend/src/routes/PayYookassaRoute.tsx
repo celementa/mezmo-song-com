@@ -11,12 +11,19 @@ import { Link } from 'react-router-dom'
 
 import { YookassaCheckout } from '@/features/payment/YookassaCheckout'
 import { clearYookassaSession, readYookassaSession, type YookassaSession } from '@/features/payment/yookassaSession'
+import { usePaidStatusRedirect } from '@/features/payment/usePaidStatusRedirect'
 import { localePath, useTr } from '@/lib/lang'
 
 export function PayYookassaRoute() {
   const tr = useTr()
   const [session] = useState<YookassaSession | null>(() => readYookassaSession())
   const [failed, setFailed] = useState(false)
+  // Если банк/новая вкладка не вернули на return_url, статус заказа всё равно
+  // подтвердится вебхуком — уводим сами.
+  usePaidStatusRedirect({
+    orderRef: session?.orderRef,
+    returnUrl: session?.returnUrl,
+  })
 
   // Сессию прочитали один раз при маунте; при уходе со страницы чистим, чтобы
   // следующая покупка не открыла форму прошлого заказа.

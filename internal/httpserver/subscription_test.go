@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -550,6 +551,33 @@ func TestSubscriptionStartUsesOrderArmPrice(t *testing.T) {
 	}
 }
 
+// Апсейл после оплаты знает email и имя из заказа: /subscribe?order=… не
+// должен требовать их повторно. Тело без email/name — валидный запрос.
+func TestSubscriptionStartFromOrderUsesOrderIdentity(t *testing.T) {
+	var got map[string]any
+	created := 0
+	s := refundTestServer(t)
+	s.Config.WebhookSecret = "test-secret"
+	captureYooCreate(t, &got, &created)
+
+	orderID := seedArmOrder(t, s, "ord_arm_identity", "identity@b.c", ArmCom500750s, "")
+	ref := publicOrderRef(s.Config.WebhookSecret, orderID)
+
+	rec := httptest.NewRecorder()
+	s.handleSubscriptionStart(rec, httptest.NewRequest("POST", "/api/subscription/start",
+		bytes.NewReader([]byte(fmt.Sprintf(`{"mode":"redirect","orderRef":%q}`, ref)))))
+	if rec.Code != 200 {
+		t.Fatalf("start без email/name: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	sub, err := store.GetSubscriptionByEmail(t.Context(), s.DB, "identity@b.c")
+	if err != nil {
+		t.Fatalf("подписка не создана на email заказа: %v", err)
+	}
+	if sub.CustomerName.String != "Аня" {
+		t.Fatalf("имя подписки = %q, want Аня (yourName заказа)", sub.CustomerName.String)
+	}
+}
+
 // Чужой email в теле при заказе плеча — 409 order_email_mismatch: ни платежа,
 // ни записи подписки (цену и email задаёт заказ, а не тело запроса).
 func TestSubscriptionStartRejectsOrderEmailMismatch(t *testing.T) {
@@ -928,5 +956,18 @@ func TestSubscribeInsteadExistingSubscription(t *testing.T) {
 	}
 	if got["accessUntil"] != sub.AccessUntil.String {
 		t.Fatalf("accessUntil=%v, want %s", got["accessUntil"], sub.AccessUntil.String)
+	}
+}
+
+// Шаблоны писем подписки печатают {{price_label}}, а не {{price}} + ₽:
+// у Stripe сумма должна быть $15, у ЮKassa — 500 ₽.
+func TestSubPriceLabelCurrency(t *testing.T) {
+	usd := store.Subscription{PriceRub: 15, Currency: sql.NullString{String: "USD", Valid: true}}
+	if got := subPriceLabel(usd); got != "$15" {
+		t.Fatalf("USD label = %q, want $15", got)
+	}
+	rub := store.Subscription{PriceRub: 500}
+	if got := subPriceLabel(rub); got != "500 ₽" {
+		t.Fatalf("RUB label = %q, want 500 ₽", got)
 	}
 }

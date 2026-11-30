@@ -22,6 +22,8 @@ export function CompareStep({
   busy,
   onSubscribe,
   onOneTime,
+  consents,
+  consentsAgreed,
 }: {
   shell: ShellPassthrough
   oneTimePrice: number
@@ -32,6 +34,10 @@ export function CompareStep({
   busy: boolean
   onSubscribe: () => void
   onOneTime: () => void
+  /** Галочки согласий перед оплатой. */
+  consents?: ReactNode
+  /** false — галочки не приняты, кнопка продолжения заблокирована. */
+  consentsAgreed?: boolean
 }) {
   const [choice, setChoice] = useState<'subscription' | 'onetime'>(defaultChoice)
   const tr = useTr()
@@ -52,6 +58,7 @@ export function CompareStep({
       )}
       primaryLabel={tr('Продолжить', 'Continue')}
       onPrimary={choice === 'subscription' ? onSubscribe : onOneTime}
+      primaryDisabled={consentsAgreed === false || busy}
     >
       <div className="flex items-center gap-2 text-[#B9852E]">
         <Lightbulb className="h-4 w-4" />
@@ -72,6 +79,7 @@ export function CompareStep({
           items={[tr('1 готовая песня', '1 finished song'), tr('Доступ навсегда', 'Lifetime access')]}
         />
       </div>
+      {consents}
     </StepShell>
   )
 }
@@ -128,24 +136,34 @@ export function CheckoutStep({
   shell,
   amount,
   currency,
+  orderRef,
   provider,
   legalEntity,
   original,
   perMonth = false,
-  summary,
+  offerAgreed,
+  dataAgreed,
+  onOfferAgreedChange,
+  onDataAgreedChange,
+  consentsMoved = false,
   start,
   onPaid,
 }: {
   shell: ShellPassthrough
   amount: number
   currency: OrderCurrency
+  orderRef?: string | null
   provider?: 'yookassa' | 'stripe' | 'unitpay'
   /** Юрлицо документов по выбранной ветке: 'ru' — МБК, 'en' — FZCO. */
   legalEntity?: 'ru' | 'en'
   original?: number | null
   /** Первый платёж подписки: сумма подписана «в месяц». */
   perMonth?: boolean
-  summary?: ReactNode
+  offerAgreed?: boolean
+  dataAgreed?: boolean
+  onOfferAgreedChange?: (checked: boolean) => void
+  onDataAgreedChange?: (checked: boolean) => void
+  consentsMoved?: boolean
   start: (mode: PaymentMode) => Promise<PaymentStart>
   onPaid: () => void
 }) {
@@ -154,11 +172,16 @@ export function CheckoutStep({
       shell={{ ...shell, canGoBack: true }}
       amount={amount}
       currency={currency}
+      orderRef={orderRef}
       provider={provider}
       legalEntity={legalEntity}
       original={original}
       perMonth={perMonth}
-      summary={summary}
+      offerAgreed={offerAgreed}
+      dataAgreed={dataAgreed}
+      onOfferAgreedChange={onOfferAgreedChange}
+      onDataAgreedChange={onDataAgreedChange}
+      consentsMoved={consentsMoved}
       start={start}
       onPaid={onPaid}
     />

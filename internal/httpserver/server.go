@@ -1239,6 +1239,13 @@ func (s *Server) handlePublicOrderStatus(w http.ResponseWriter, r *http.Request)
 	for _, e := range store.ExtrasPaid(o) {
 		paidExtraIDs = append(paidExtraIDs, e.ID)
 	}
+	// Email/имя из заказа — для /subscribe?order=…: страница показывает их
+	// read-only, чтобы не спрашивать второй раз после апсейла.
+	orderEmail, _ := orderCustomer(o)
+	orderName, _ := jsonField(o.InputPayloadJSON, "yourName")
+	if orderName == "" {
+		orderName = jsonRecipient(o.InputPayloadJSON)
+	}
 
 	writeJSON(w, 200, map[string]any{
 		"id":                  publicOrderRef(s.Config.WebhookSecret, o.ID),
@@ -1247,6 +1254,8 @@ func (s *Server) handlePublicOrderStatus(w http.ResponseWriter, r *http.Request)
 		"paymentStatus":       o.PaymentStatus,
 		"xenditInvoiceUrl":    nullStr(invURL),
 		"recipientName":       jsonRecipient(o.InputPayloadJSON),
+		"customerEmail":       orderEmail,
+		"customerName":        orderName,
 		"createdAt":           o.CreatedAt.UTC().Format(time.RFC3339Nano),
 		"config":              deliveryCfg(o.Lang()),
 		"confirmedAt":         o.CreatedAt.UTC().Format(time.RFC3339Nano),

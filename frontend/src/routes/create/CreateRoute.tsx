@@ -25,9 +25,11 @@ import { cachedSettingsGet } from '@/lib/settingsCache'
 import { useFlowConfig } from '@/flow/useFlowConfig'
 import { CompareStep } from '@/flow/steps/PaymentSteps'
 import { PaymentMethodStep, type PaymentBranch } from '@/features/payment/PaymentMethodStep'
+import { PaymentConsents } from '@/features/payment/PaymentConsents'
 import { canSellSubscription } from '@/features/payment/capabilities'
 import { currencyForLang, type OrderCurrency } from '@/lib/currency'
 import type { PaymentMode, PaymentStart } from '@/features/payment/UnitPayCheckout'
+import { saveStripeSession } from '@/features/payment/stripeSession'
 
 import { createStepTracker } from './analytics'
 import { NO_BACK_STEPS, stepsFor, type StepId } from './flowConfig'
@@ -35,6 +37,7 @@ import { EMPTY_FORM, shellProps, type FlowFormState, type FlowOrderState, type S
 import { resolveVariant, type FlowVariant } from './variant'
 import { answerText, resolveGenre } from '@/flow/types'
 import { getLang, localePath, tr } from '@/lib/lang'
+import { legalEntityForBranch } from '@/lib/site'
 import { EmailStep, GeneratingStep, ListenStep } from './steps/SongDeliverySteps'
 import { EmotionStep, OccasionStep, RecipientStep, StoryStep } from './steps/SongSteps'
 import {
@@ -46,6 +49,19 @@ import {
 } from './steps/CommerceSteps'
 
 const DRAFT_KEY = 'mezmo:create_draft:v1'
+
+/** Шаг воронки в адресе: ?step=payment. По нему браузерный «назад» идёт на
+ *  предыдущий экран, а не выкидывает из воронки на лендинг. */
+const STEP_QUERY = 'step'
+function stepIdFromSearch(search: string): StepId | null {
+  const raw = new URLSearchParams(search).get(STEP_QUERY)
+  return raw ? (raw as StepId) : null
+}
+function withStepId(search: string, id: StepId): string {
+  const params = new URLSearchParams(search)
+  params.set(STEP_QUERY, id)
+  return `?${params.toString()}`
+}
 
 type OrderStatus = {
   paymentStatus?: string | null
@@ -177,6 +193,9 @@ function ServerAssignedVariant() {
     new URLSearchParams(search).forEach((value, key) => {
       if (!params.has(key)) params.set(key, value)
     })
+    if (!params.has('arm') && state.status === 'ready' && state.config.flowVariant) {
+      params.set('arm', state.config.flowVariant)
+    }
     const query = params.toString()
     navigate({ pathname: localePath(path), search: query ? `?${query}` : '' }, { replace: true })
   }, [state, navigate, search])
@@ -190,7 +209,14 @@ function ServerAssignedVariant() {
 
 function CreateFlow({ variant }: { variant: FlowVariant }) {
   const navigate = useNavigate()
-
+  const location = useLocation()
+  // Индекс истории на входе: значение, а не ref — его читает и рендер, и
+  // обработчик «Назад»; по нему отличаем шаги воронки от перехода на лендинг.
+  const [baseHistoryIdx] = useState<number | null>(() =>
+    typeof (window.history.state as { idx?: number } | null)?.idx === 'number'
+      ? (window.history.state as { idx: number }).idx
+      : null,
+  )
   // Бесплатной генерации не досталось (дневная квота или суточный бюджет) —
   // песня будет после оплаты, а шаги «пишем песню» и «слушайте» из воронки
   // выпадают. Заказ при этом создан: раньше сервер отвечал 429 без заказа, и
@@ -223,6 +249,7 @@ function CreateFlow({ variant }: { variant: FlowVariant }) {
   // кадр показывал бы первый шаг, а следом — восстановленный (каскадный рендер
   // и мигание на возврате с оплаты).
   const initial = useMemo(() => restoreDraft(variant, new URLSearchParams(window.location.search).get('order')), [variant])
+  const initialStepId = useMemo(() => stepIdFromSearch(window.location.search), [])
 
   // Возврат с оплаты (?paid=1 ставит сервер в return_url): воронка сразу
   // встаёт на шаг после оплаты, не дожидаясь статуса заказа. Иначе, пока
@@ -235,6 +262,12 @@ function CreateFlow({ variant }: { variant: FlowVariant }) {
     const fromDraft = Math.max(0, steps.indexOf(initial.stepId ?? steps[0]))
     if (paidReturn && paymentIndex >= 0 && fromDraft <= paymentIndex) {
       return Math.min(paymentIndex + 1, steps.length - 1)
+    }
+    // Шаг из адреса важнее черновика: возврат/перезагрузка страницы не должны
+    // откатывать человека на другой экран.
+    if (initialStepId) {
+      const fromUrl = steps.indexOf(initialStepId)
+      if (fromUrl >= 0) return fromUrl
     }
     return fromDraft
   })
@@ -265,8 +298,18 @@ function CreateFlow({ variant }: { variant: FlowVariant }) {
   const [originalPriceRub, setOriginalPriceRub] = useState(2990)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Галочки согласий — на шаге перед оплатой (compare/paymethod), не на самой
+  // оплате: банку важно, чтобы они были до кнопки «Оплатить».
+  const [offerAgreed, setOfferAgreed] = useState(false)
+  const [dataAgreed, setDataAgreed] = useState(false)
 
   const stepId = steps[stepIndex] ?? steps[0]
+  // Куда переносим галочки: compare (ценовые плечи) или paymethod (990).
+  const consentStepId: StepId | null = steps.includes('compare')
+    ? 'compare'
+    : steps.includes('paymethod')
+      ? 'paymethod'
+      : null
   const setForm = useCallback((patch: Partial<FlowFormState>) => setFormState((prev) => ({ ...prev, ...patch })), [])
 
   // --- цены из публичных настроек ---
@@ -283,6 +326,10 @@ function CreateFlow({ variant }: { variant: FlowVariant }) {
     // шаги и цены именно этого плеча (сервер заодно закрепит его за браузером).
     const urlArm = new URLSearchParams(window.location.search).get('arm')
     const armQuery = urlArm ? `&arm=${encodeURIComponent(urlArm)}` : ''
+    // ?v=2 без arm — прямой заход или возврат из письма. Сервер обязан выбрать
+    // плечо ИМЕННО v2-воронки; без этого заказ создавался без flow_variant и
+    // payment-branch отвечал 400 (см. инцидент ord_cad209…).
+    const vQuery = `&v=${variant === 'v2' ? '2' : '1'}`
     void apiGet<{
       price?: number
       originalPrice?: number
@@ -294,7 +341,7 @@ function CreateFlow({ variant }: { variant: FlowVariant }) {
       subscriptionPriceRub?: number
       compareDefault?: 'subscription' | 'onetime' | ''
       steps?: string[]
-    }>(`/api/public/flow?sid=${encodeURIComponent(sid)}${armQuery}`)
+    }>(`/api/public/flow?sid=${encodeURIComponent(sid)}${armQuery}${vQuery}`)
       .then((cfg) => {
         if (!alive) return
         setSubscriptionsEnabled(cfg?.subscriptionsEnabled === true)
@@ -336,7 +383,18 @@ function CreateFlow({ variant }: { variant: FlowVariant }) {
     return () => {
       alive = false
     }
-  }, [])
+  }, [variant])
+
+  // Плечо, назначенное сервером, обязано попасть в адрес: именно его видит
+  // человек, копирует в поддержку и несёт в заказ. Без этого прямой
+  // /create?v=2 оставался без arm, и следующий заказ создавался без цены.
+  useEffect(() => {
+    if (!arm) return
+    const params = new URLSearchParams(location.search)
+    if (params.get('arm') === arm) return
+    params.set('arm', arm)
+    navigate({ pathname: location.pathname, search: `?${params.toString()}` }, { replace: true })
+  }, [arm, location.pathname, location.search, navigate])
 
   // --- сохранение черновика ---
   useEffect(() => {
@@ -510,16 +568,61 @@ function CreateFlow({ variant }: { variant: FlowVariant }) {
   }, [stepId, stepIndex, track])
 
   // --- навигация ---
-  const goNext = useCallback(() => {
-    setError(null)
-    setStepIndex((i) => Math.min(i + 1, steps.length - 1))
-  }, [steps.length])
+  // Шаг пишется в адрес (?step=...): браузерный «назад» возвращает на
+  // предыдущий экран, а не выкидывает из воронки. Индекс шага при смене
+  // состава (подписка/сравнение) пересчитывается по id.
+  useEffect(() => {
+    const id = stepIdFromSearch(location.search)
+    const currentId = steps[stepIndex]
+    if (!currentId) return
+    if (!id) {
+      navigate({ pathname: location.pathname, search: withStepId(location.search, currentId) }, { replace: true })
+      return
+    }
+    const idx = steps.indexOf(id)
+    if (idx < 0) {
+      navigate({ pathname: location.pathname, search: withStepId(location.search, currentId) }, { replace: true })
+      return
+    }
+    // react-hooks/set-state-in-effect: синхронизация URL со стейтом идёт
+    // микрозадачей, как асинхронная загрузка в остальном проекте.
+    if (idx !== stepIndex) void Promise.resolve().then(() => setStepIndex(idx))
+  }, [location.pathname, location.search, steps, stepIndex, navigate])
+
+  const goNext = useCallback(
+    (replace = false) => {
+      setError(null)
+      const next = Math.min(stepIndex + 1, steps.length - 1)
+      if (next === stepIndex) return
+      setStepIndex(next)
+      navigate(
+        { pathname: location.pathname, search: withStepId(location.search, steps[next]) },
+        { replace },
+      )
+    },
+    [stepIndex, steps, location.pathname, location.search, navigate],
+  )
 
   const goBack = useCallback(() => {
     setError(null)
     track(stepId, stepIndex, 'back')
-    setStepIndex((i) => Math.max(i - 1, 0))
-  }, [stepId, stepIndex, track])
+    if (stepIndex <= 0) return
+    const idx = typeof (window.history.state as { idx?: number } | null)?.idx === 'number'
+      ? (window.history.state as { idx: number }).idx
+      : null
+    // Внутри воронки есть предыдущая запись — идём браузером назад, история
+    // остаётся линейной. Прямой заход на глубокий шаг — заменяем запись.
+    if (idx !== null && baseHistoryIdx !== null && idx > baseHistoryIdx) {
+      window.history.back()
+      return
+    }
+    const prev = stepIndex - 1
+    setStepIndex(prev)
+    navigate(
+      { pathname: location.pathname, search: withStepId(location.search, steps[prev]) },
+      { replace: true },
+    )
+  }, [stepIndex, steps, stepId, track, location.pathname, location.search, navigate, baseHistoryIdx])
 
   // В предоплатной воронке (v2) оплата стоит до вопросов о песне, и «Назад» с неё
   // ничего не перезапускает: человек, выбравший не ту валюту, должен вернуться к
@@ -552,10 +655,11 @@ function CreateFlow({ variant }: { variant: FlowVariant }) {
       // Сессия — та же, что в /api/public/track: по ней сервер сверяет плечо
       // ротации и помечает заказ flow_variant, если назначение совпало.
       sessionId: getSessionId(),
+      ...(arm ? { arm } : {}),
       ...(gaMatch ? { gaClientId: gaMatch[1] } : {}),
       ...(ymMatch ? { ymClientId: ymMatch[1] } : {}),
     }
-  }, [form, variant])
+  }, [form, variant, arm])
 
   /** v1: создать заказ и запустить генерацию (после шага «история»). */
   const startGeneration = useCallback(async () => {
@@ -608,6 +712,7 @@ function CreateFlow({ variant }: { variant: FlowVariant }) {
           email,
           phone,
           sessionId: getSessionId(),
+          ...(arm ? { arm } : {}),
           attribution: { ...(attribution ?? {}), flowVariant: variant },
           ...(gaMatch ? { gaClientId: gaMatch[1] } : {}),
           ...(ymMatch ? { ymClientId: ymMatch[1] } : {}),
@@ -630,7 +735,7 @@ function CreateFlow({ variant }: { variant: FlowVariant }) {
     } finally {
       setBusy(false)
     }
-  }, [variant, order.orderId, form.email, form.phone, goNext, stepId, stepIndex, track])
+  }, [variant, order.orderId, form.email, form.phone, arm, goNext, stepId, stepIndex, track])
 
   /** v2: вопросы о песне доезжают после оплаты — отправляем и идём в генерацию. */
   const submitSongConfig = useCallback(async () => {
@@ -763,13 +868,29 @@ function CreateFlow({ variant }: { variant: FlowVariant }) {
         } else {
           goNext()
         }
-      } catch {
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : ''
+        if (msg === 'no_arm') {
+          // Черновик из старой версии без плеча: выбрасываем его и открываем
+          // воронку заново уже с arm в адресе. Иначе выбор оплаты навсегда
+          // упирается в 400 и человек видит общую ошибку.
+          try {
+            localStorage.removeItem(DRAFT_KEY)
+          } catch {
+            /* приватный режим */
+          }
+          const params = new URLSearchParams(location.search)
+          if (arm) params.set('arm', arm)
+          params.delete(STEP_QUERY)
+          window.location.assign(localePath(`/create?${params.toString()}`))
+          return
+        }
         setError(tr('Не получилось сохранить способ оплаты. Попробуйте ещё раз.', "Couldn't save the payment method. Please try again."))
       } finally {
         setBusy(false)
       }
     },
-    [order.orderId, goNext, steps, stepIndex, tr],
+    [order.orderId, goNext, steps, stepIndex, location.search, arm],
   )
 
   /** Тариф на экране сравнения: план и цена фиксируются до оплаты. */
@@ -803,13 +924,26 @@ function CreateFlow({ variant }: { variant: FlowVariant }) {
         setCurrency(res.currency)
         setPrice(res.amount)
         goNext()
-      } catch {
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : ''
+        if (msg === 'no_arm') {
+          try {
+            localStorage.removeItem(DRAFT_KEY)
+          } catch {
+            /* приватный режим */
+          }
+          const params = new URLSearchParams(location.search)
+          if (arm) params.set('arm', arm)
+          params.delete(STEP_QUERY)
+          window.location.assign(localePath(`/create?${params.toString()}`))
+          return
+        }
         setError(tr('Не получилось сохранить тариф. Попробуйте ещё раз.', "Couldn't save the plan. Please try again."))
       } finally {
         setBusy(false)
       }
     },
-    [order.orderId, order.paymentBranch, goNext, tr],
+    [order.orderId, order.paymentBranch, goNext, location.search, arm],
   )
 
   /** Платить нечего: цена обнулилась промокодом, dev-режим или заказ уже оплачен. */
@@ -830,7 +964,26 @@ function CreateFlow({ variant }: { variant: FlowVariant }) {
     setBusy(true)
     setError(null)
     try {
-      await apiPost(`/api/orders/${encodeURIComponent(order.orderId)}/subscribe`, {})
+      const res = await apiPost<{
+        clientSecret?: string
+        publishableKey?: string
+        returnUrl?: string
+        sid?: string
+        activated?: boolean
+      }>(`/api/orders/${encodeURIComponent(order.orderId)}/subscribe`, {})
+      // Международная ветка: Stripe Checkout с trial 30 дней. Карта
+      // привязывается на отдельной странице, списание — через месяц.
+      if (res.clientSecret) {
+        if (!res.publishableKey || !res.returnUrl) throw new Error('stripe_not_configured')
+        saveStripeSession({
+          clientSecret: res.clientSecret,
+          publishableKey: res.publishableKey,
+          returnUrl: res.returnUrl,
+          orderRef: order.orderId,
+        })
+        navigate(localePath('/pay/stripe'))
+        return
+      }
       await refreshOrder(order.orderId)
       goNext()
     } catch (e) {
@@ -879,6 +1032,11 @@ function CreateFlow({ variant }: { variant: FlowVariant }) {
     track,
     error,
     busy,
+    offerAgreed,
+    dataAgreed,
+    onOfferAgreedChange: setOfferAgreed,
+    onDataAgreedChange: setDataAgreed,
+    consentsMoved: consentStepId !== null,
   }
 
   const shareUrl = order.orderId
@@ -950,6 +1108,20 @@ function CreateFlow({ variant }: { variant: FlowVariant }) {
           shell={shellProps(base)}
           value={order.paymentBranch}
           onChoose={(branch) => void chooseBranch(branch)}
+          renderConsents={
+            consentStepId === 'paymethod'
+              ? (branch) => (
+                  <PaymentConsents
+                    entity={legalEntityForBranch(branch)}
+                    offerAgreed={offerAgreed}
+                    dataAgreed={dataAgreed}
+                    onOfferChange={setOfferAgreed}
+                    onDataChange={setDataAgreed}
+                  />
+                )
+              : undefined
+          }
+          consentsAgreed={consentStepId === 'paymethod' ? offerAgreed && dataAgreed : undefined}
         />
       )
     case 'compare':
@@ -963,6 +1135,18 @@ function CreateFlow({ variant }: { variant: FlowVariant }) {
           busy={busy}
           onSubscribe={() => void choosePlan('subscription')}
           onOneTime={() => void choosePlan('onetime')}
+          consents={
+            consentStepId === 'compare' ? (
+              <PaymentConsents
+                entity={legalEntityForBranch(order.paymentBranch ?? 'ru')}
+                offerAgreed={offerAgreed}
+                dataAgreed={dataAgreed}
+                onOfferChange={setOfferAgreed}
+                onDataChange={setDataAgreed}
+              />
+            ) : undefined
+          }
+          consentsAgreed={consentStepId === 'compare' ? offerAgreed && dataAgreed : undefined}
         />
       )
     case 'payment':
@@ -991,8 +1175,11 @@ function CreateFlow({ variant }: { variant: FlowVariant }) {
               /* приватный режим — черновика и не было */
             }
             // Полная перезагрузка, а не сброс состояния: воронка получает чистый
-            // заказ, куки и квоту, как у нового посетителя.
-            window.location.assign(localePath(`/create?v=${variant === 'v2' ? '2' : '1'}`))
+            // заказ, куки и квоту, как у нового посетителя. Плечо сохраняем —
+            // иначе новая песня снова останется без цены.
+            const params = new URLSearchParams({ v: variant === 'v2' ? '2' : '1' })
+            if (arm) params.set('arm', arm)
+            window.location.assign(localePath(`/create?${params.toString()}`))
           }}
         />
       )

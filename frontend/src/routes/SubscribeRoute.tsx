@@ -7,6 +7,7 @@ import { apiGet, apiPost } from '@/lib/http'
 import { localePath } from '@/lib/lang'
 import { YookassaCheckout } from '@/features/payment/YookassaCheckout'
 import type { PaymentMode, PaymentStart } from '@/features/payment/UnitPayCheckout'
+import { usePaidStatusRedirect } from '@/features/payment/usePaidStatusRedirect'
 import { cream, gold, goldDeep, ink, inkSoft, muted, serif } from '@/features/subscription/styles'
 
 const DEFAULT_PRICE = 990
@@ -83,10 +84,18 @@ export function SubscribeRoute() {
   const [errorCode, setErrorCode] = useState<string | null>(null)
   // Виджет ЮKassa вместо формы: первый платёж с привязкой карты проходит на
   // своём домене; после оплаты виджет уводит на /subscribe/return.
-  const [widget, setWidget] = useState<{ token: string; returnUrl: string } | null>(null)
+  const [widget, setWidget] = useState<{ token: string; returnUrl: string; sid: string } | null>(null)
+  // Виджет может не получить success (СБП ушла в банк) — статус подписки
+  // подтвердится вебхуком, и страница сама уведёт на /subscribe/return.
+  usePaidStatusRedirect({
+    subscriptionId: widget?.sid,
+    returnUrl: widget?.returnUrl,
+  })
 
   const sid = params.get('sid')
   const orderRef = params.get('order')
+  const [orderIdentity, setOrderIdentity] = useState<{ email: string; name: string } | null>(null)
+  const [identityLoading, setIdentityLoading] = useState(Boolean(orderRef && !sid))
   const foreignOrder = orderCurrency !== null && orderCurrency !== 'RUB'
 
   // Цена: sid важнее заказа — прямые заходы и письма идут без order.
@@ -102,11 +111,18 @@ export function SubscribeRoute() {
       return
     }
     if (!orderRef) return
-    apiGet<{ subscriptionAmount?: number; currency?: string }>(
+    apiGet<{ subscriptionAmount?: number; currency?: string; customerEmail?: string; customerName?: string }>(
       `/api/public/order/${encodeURIComponent(orderRef)}/status`,
     )
       .then((res) => {
         setOrderCurrency(res.currency ?? null)
+        // Email и имя уже есть в оплаченном заказе: показываем их read-only,
+        // чтобы после апсейла не спрашивать второй раз.
+        if (res.customerEmail) {
+          setEmail(res.customerEmail)
+          setName(res.customerName ?? '')
+          setOrderIdentity({ email: res.customerEmail, name: res.customerName ?? '' })
+        }
         // Долларовый заказ рубли не подсказывает: подписка продаётся только
         // в рублях, цену показываем общую.
         if (res.currency === 'RUB' && res.subscriptionAmount && res.subscriptionAmount > 0) {
@@ -116,6 +132,7 @@ export function SubscribeRoute() {
       .catch(() => {
         /* цена по умолчанию */
       })
+      .finally(() => setIdentityLoading(false))
   }, [sid, orderRef])
 
   const start = useCallback(
@@ -142,7 +159,7 @@ export function SubscribeRoute() {
           },
         )
         if (res.confirmationToken && res.returnUrl && mode === 'embedded') {
-          setWidget({ token: res.confirmationToken, returnUrl: res.returnUrl })
+          setWidget({ token: res.confirmationToken, returnUrl: res.returnUrl, sid: res.sid })
           setLoading(false)
           return
         }
@@ -172,7 +189,10 @@ export function SubscribeRoute() {
     // неудачный редирект: виджет, упав во второй раз, оставил бы пустую панель
     // без ошибки и без ухода на страницу ЮKassa.
     fallbackStarted.current = false
-    void start('embedded')
+    // На мобильном ЮKassa открывается redirect-страницей: виджет с СБП уводит
+    // в банк, и success в исходной вкладке не приходит.
+    const mobile = window.matchMedia('(max-width: 767px)').matches
+    void start(mobile ? 'redirect' : 'embedded')
   }
 
   /** Виджет не поднялся — тот же платёж редиректом на страницу ЮKassa. */
@@ -292,33 +312,54 @@ export function SubscribeRoute() {
             </div>
           ) : (
             <form onSubmit={submit} className="space-y-4">
-              <label className="block">
-                <span className="text-sm font-semibold">Ваше имя</span>
-                <input
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  required
-                  placeholder="Как к вам обращаться"
-                  className="mt-1.5 w-full rounded-xl border px-4 py-3 text-sm focus:outline-none"
-                  style={{ borderColor: '#ddd0b8' }}
-                />
-              </label>
-              <label className="block">
-                <span className="text-sm font-semibold">Email</span>
-                <input
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  required
-                  placeholder="you@example.com"
-                  className="mt-1.5 w-full rounded-xl border px-4 py-3 text-sm focus:outline-none"
-                  style={{ borderColor: '#ddd0b8' }}
-                />
-                <span className="mt-1 block text-xs" style={{ color: muted }}>
-                  На него придут песни и вход в кабинет.
-                </span>
-              </label>
+              {identityLoading ? (
+                <p className="text-sm" style={{ color: muted }}>
+                  Загружаем данные заказа…
+                </p>
+              ) : orderIdentity ? (
+                <div
+                  className="rounded-xl px-4 py-3 text-sm"
+                  style={{ backgroundColor: '#FDFBF7', color: ink, border: '1px solid #EFE4D2' }}
+                >
+                  <div className="font-semibold">
+                    Оформляем на {orderIdentity.name || 'вас'}
+                  </div>
+                  <div style={{ color: muted }}>{orderIdentity.email}</div>
+                  <div className="mt-1 text-xs" style={{ color: muted }}>
+                    Email и имя взяли из оплаченного заказа — вводить заново не нужно.
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <label className="block">
+                    <span className="text-sm font-semibold">Ваше имя</span>
+                    <input
+                      type="text"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      required
+                      placeholder="Как к вам обращаться"
+                      className="mt-1.5 w-full rounded-xl border px-4 py-3 text-sm focus:outline-none"
+                      style={{ borderColor: '#ddd0b8' }}
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-sm font-semibold">Email</span>
+                    <input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      required
+                      placeholder="you@example.com"
+                      className="mt-1.5 w-full rounded-xl border px-4 py-3 text-sm focus:outline-none"
+                      style={{ borderColor: '#ddd0b8' }}
+                    />
+                    <span className="mt-1 block text-xs" style={{ color: muted }}>
+                      На него придут песни и вход в кабинет.
+                    </span>
+                  </label>
+                </>
+              )}
 
               <div className="space-y-3 pt-1 text-sm" style={{ color: muted }}>
                 <label className="flex items-start gap-2.5 cursor-pointer">

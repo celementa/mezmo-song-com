@@ -9,15 +9,16 @@
  * возвращает на resultUrl, который задал сервер.
  */
 
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ShieldCheck } from 'lucide-react'
 
 import { StepShell } from '@/routes/create/StepShell'
 import { formatMoney, type OrderCurrency } from '@/lib/currency'
 import { intlLocale, localePath, useLang, useTr } from '@/lib/lang'
-import { legalDocPath, legalEntityForProvider, type LegalEntity } from '@/lib/site'
+import { legalEntityForProvider, type LegalEntity } from '@/lib/site'
 import { PaymentLogos } from '@/components/landing/PaymentLogos'
+import { PaymentConsents } from './PaymentConsents'
 import { saveStripeSession } from './stripeSession'
 import { saveUnitpaySession } from './unitpaySession'
 import { saveYookassaSession } from './yookassaSession'
@@ -82,11 +83,16 @@ export function UnitPayCheckout({
   shell,
   amount,
   currency,
+  orderRef,
   provider = 'unitpay',
   legalEntity,
   original,
   perMonth = false,
-  summary,
+  offerAgreed: offerAgreedProp,
+  dataAgreed: dataAgreedProp,
+  onOfferAgreedChange,
+  onDataAgreedChange,
+  consentsMoved = false,
   start,
   onPaid,
 }: {
@@ -94,6 +100,8 @@ export function UnitPayCheckout({
   /** Сумма в валюте заказа: рубли или доллары. */
   amount: number
   currency: OrderCurrency
+  /** Публичный ref заказа — для возврата, если провайдер не позвал return_url. */
+  orderRef?: string | null
   /** Провайдер ветки: ЮKassa/Stripe/UnitPay. */
   provider?: 'yookassa' | 'stripe' | 'unitpay'
   /**
@@ -104,8 +112,13 @@ export function UnitPayCheckout({
   legalEntity?: LegalEntity
   original?: number | null
   perMonth?: boolean
-  /** Что покупается: кому, повод, куда придёт песня. */
-  summary?: ReactNode
+  /** Состояние галочек, если они вынесены на предыдущий шаг. */
+  offerAgreed?: boolean
+  dataAgreed?: boolean
+  onOfferAgreedChange?: (checked: boolean) => void
+  onDataAgreedChange?: (checked: boolean) => void
+  /** true — галочки уже на предыдущем шаге, здесь только статус. */
+  consentsMoved?: boolean
   start: (mode: PaymentMode) => Promise<PaymentStart>
   onPaid: () => void
 }) {
@@ -114,15 +127,34 @@ export function UnitPayCheckout({
   const entity = legalEntity ?? legalEntityForProvider(provider)
   const money = (value: number) => formatMoney(value, currency) + (perMonth ? tr('/мес', '/mo') : '')
   // Две отдельные галочки: банк требует явное подтверждение оферты, а обработка
-  // ПДн — отдельное согласие. Обе обязательны, но человек видит, что именно
-  // принимает, и отказ можно объяснить точнее.
-  const [offerAgreed, setOfferAgreed] = useState(false)
-  const [dataAgreed, setDataAgreed] = useState(false)
+  // ПДн — отдельное согласие. Если они вынесены на предыдущий шаг, состояние
+  // приходит сверху; локальный fallback оставлен для прямых вызовов.
+  const [localOfferAgreed, setLocalOfferAgreed] = useState(false)
+  const [localDataAgreed, setLocalDataAgreed] = useState(false)
+  const offerAgreed = offerAgreedProp ?? localOfferAgreed
+  const dataAgreed = dataAgreedProp ?? localDataAgreed
+  const setOfferAgreed = onOfferAgreedChange ?? setLocalOfferAgreed
+  const setDataAgreed = onDataAgreedChange ?? setLocalDataAgreed
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // Ответ «подписка уже активна»: вместо молчаливого перехода — экран с
   // объяснением, почему платить не нужно, и ссылкой на песню.
   const [existingSub, setExistingSub] = useState<{ accessUntil: string | null; orderId: string } | null>(null)
+
+  // Возврат из банка/формы оплаты по «назад» восстанавливает страницу из
+  // bfcache с busy=true: запрос давно завершился, а кнопка навсегда остаётся
+  // «Открываем оплату…». Сбрасываем ожидание, когда вкладка снова видима.
+  useEffect(() => {
+    const reset = () => {
+      if (document.visibilityState === 'visible') setBusy(false)
+    }
+    window.addEventListener('pageshow', reset)
+    document.addEventListener('visibilitychange', reset)
+    return () => {
+      window.removeEventListener('pageshow', reset)
+      document.removeEventListener('visibilitychange', reset)
+    }
+  }, [])
 
   const pay = async () => {
     if (!offerAgreed) {
@@ -148,29 +180,49 @@ export function UnitPayCheckout({
     try {
       // ЮKassa и Stripe показывают свою форму прямо на сайте; UnitPay —
       // редиректом (в тестовом режиме) либо своим виджетом (widgetUrl).
-      const res = await start(provider === 'stripe' || provider === 'yookassa' ? 'embedded' : 'redirect')
+      //
+      // На мобильном для ЮKassa выбираем redirect: виджет с СБП уводит оплату
+      // в банк/новую вкладку, и `success` в исходной вкладке не приходит.
+      // Redirect-страница ЮKassa сама возвращает на return_url.
+      const mobile = window.matchMedia('(max-width: 767px)').matches
+      const mode: PaymentMode =
+        provider === 'stripe' || (provider === 'yookassa' && !mobile) ? 'embedded' : 'redirect'
+      const res = await start(mode)
       if ((res.provider === 'stripe' || provider === 'stripe') && res.clientSecret) {
-        if (!res.publishableKey) {
+        if (!res.publishableKey || !res.returnUrl) {
           setError(tr('Stripe не настроен. Попробуйте другой способ оплаты.', 'Stripe is not configured. Please choose another payment method.'))
           return
         }
         // Форма Stripe открывается на отдельной странице: на экране только она,
         // без сводки, согласия и прокрутки. client_secret — в sessionStorage.
-        saveStripeSession({ clientSecret: res.clientSecret, publishableKey: res.publishableKey })
+        saveStripeSession({
+          clientSecret: res.clientSecret,
+          publishableKey: res.publishableKey,
+          returnUrl: res.returnUrl,
+          ...(orderRef ? { orderRef } : {}),
+        })
         window.location.assign(localePath('/pay/stripe'))
         return
       }
       if (res.confirmationToken && res.returnUrl) {
         // Форма ЮKassa открывается на отдельной странице: на экране только она,
         // без сводки и автоскролла. confirmation_token — в sessionStorage.
-        saveYookassaSession({ confirmationToken: res.confirmationToken, returnUrl: res.returnUrl })
+        saveYookassaSession({
+          confirmationToken: res.confirmationToken,
+          returnUrl: res.returnUrl,
+          ...(orderRef ? { orderRef } : {}),
+        })
         window.location.assign(localePath('/pay/yookassa'))
         return
       }
       if (res.widgetUrl && res.returnUrl) {
         // Форма UnitPay тоже открывается отдельным экраном: на странице только
         // iframe провайдера, без сводки заказа под ним.
-        saveUnitpaySession({ widgetUrl: res.widgetUrl, returnUrl: res.returnUrl })
+        saveUnitpaySession({
+          widgetUrl: res.widgetUrl,
+          returnUrl: res.returnUrl,
+          ...(orderRef ? { orderRef } : {}),
+        })
         window.location.assign(localePath('/pay/unitpay'))
         return
       }
@@ -265,7 +317,6 @@ export function UnitPayCheckout({
             ) : null}
           </span>
         </div>
-        {summary ? <div className="mt-3 text-xs text-[#6b6259]">{summary}</div> : null}
       </div>
 
       {/* Условия автосписания до оплаты — то же, что в разделе «Подписка» оферты. */}
@@ -292,52 +343,33 @@ export function UnitPayCheckout({
         </div>
       ) : null}
 
-      <label className="mt-4 flex cursor-pointer items-start gap-3 text-xs leading-relaxed text-[#3b352f]">
-        <input
-          type="checkbox"
-          checked={offerAgreed}
-          onChange={(e) => {
-            setOfferAgreed(e.target.checked)
+      {consentsMoved ? (
+        <p className="mt-4 rounded-2xl border border-[#EFE4D2] bg-[#FDFBF7] p-3.5 text-xs leading-relaxed text-[#6b6259]">
+          {offerAgreed && dataAgreed
+            ? tr(
+                'Согласия с офертой и обработкой персональных данных приняты на предыдущем шаге.',
+                'The terms and data-processing consents were accepted on the previous step.',
+              )
+            : tr(
+                'Вернитесь на предыдущий шаг и примите условия — без этого оплатить нельзя.',
+                'Go back one step and accept the terms — payment is unavailable without them.',
+              )}
+        </p>
+      ) : (
+        <PaymentConsents
+          entity={entity}
+          offerAgreed={offerAgreed}
+          dataAgreed={dataAgreed}
+          onOfferChange={(checked) => {
+            setOfferAgreed(checked)
             setError(null)
           }}
-          className="mt-0.5 h-4 w-4 shrink-0 accent-[#B9852E]"
-        />
-        <span>
-          {tr('Я принимаю', 'I accept the')}{' '}
-          <Link to={legalDocPath('terms', entity)} target="_blank" className={linkClass}>
-            {tr('Пользовательское соглашение', 'Terms of Service')}
-          </Link>{' '}
-          {tr('(публичную оферту)', '(public offer)')}
-          {tr(', включая', ', including the')}{' '}
-          <Link to={legalDocPath('security', entity)} target="_blank" className={linkClass}>
-            {tr('Политику информационной безопасности', 'Information Security Policy')}
-          </Link>
-          .
-        </span>
-      </label>
-
-      <label className="mt-3 flex cursor-pointer items-start gap-3 text-xs leading-relaxed text-[#3b352f]">
-        <input
-          type="checkbox"
-          checked={dataAgreed}
-          onChange={(e) => {
-            setDataAgreed(e.target.checked)
+          onDataChange={(checked) => {
+            setDataAgreed(checked)
             setError(null)
           }}
-          className="mt-0.5 h-4 w-4 shrink-0 accent-[#B9852E]"
         />
-        <span>
-          {tr('Я даю', 'I give my')}{' '}
-          <Link to={legalDocPath('consent', entity)} target="_blank" className={linkClass}>
-            {tr('согласие на обработку персональных данных', 'consent to the processing of personal data')}
-          </Link>{' '}
-          {tr('в соответствии с', 'in accordance with the')}{' '}
-          <Link to={legalDocPath('privacy', entity)} target="_blank" className={linkClass}>
-            {tr('Политикой конфиденциальности', 'Privacy Policy')}
-          </Link>
-          .
-        </span>
-      </label>
+      )}
 
       <p className="mt-4 text-xs text-[#6b6259]">
         {provider === 'stripe'

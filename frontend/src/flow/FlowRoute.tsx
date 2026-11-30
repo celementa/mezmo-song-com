@@ -16,6 +16,7 @@ import { EmailStep, EmotionStep, OccasionStep, RecipientStep, StoryStep, answers
 import { GeneratingStep, PreviewStep, SpeedupStep } from './steps/GenerationSteps'
 import { CheckoutStep, CompareStep } from './steps/PaymentSteps'
 import { PaymentMethodStep, type PaymentBranch } from '@/features/payment/PaymentMethodStep'
+import { PaymentConsents } from '@/features/payment/PaymentConsents'
 import { canSellSubscription } from '@/features/payment/capabilities'
 import { currencyForLang } from '@/lib/currency'
 import { legalEntityForBranch } from '@/lib/site'
@@ -126,6 +127,11 @@ export function FlowRoute({
    */
   const [payVia, setPayVia] = useState<'order' | 'subscription'>(draft?.payVia ?? 'order')
   const [paymentChoice, setPaymentChoice] = useState<PaymentChoice | null>(null)
+  // Галочки согласий живут на шаге перед оплатой (compare или paymethod), а не
+  // на самом платёжном экране: так они видны до кнопки «Оплатить» и не
+  // удлиняют экран оплаты.
+  const [offerAgreed, setOfferAgreed] = useState(false)
+  const [dataAgreed, setDataAgreed] = useState(false)
 
   // Список своих шагов считается ПОСЛЕ хуков состояния: вызов filter до них
   // сбивает React Compiler, и он бросает мемоизацию всего компонента.
@@ -147,15 +153,36 @@ export function FlowRoute({
   const paymentIdx = ownSteps.indexOf('payment')
   const paymentMethodIdx = ownSteps.indexOf('paymethod')
   const current = ownSteps[Math.min(stepIndex, lastStep)] ?? 'recipient'
+  // Куда переносим галочки: compare (ценовые плечи) или paymethod (990), что
+  // стоит перед оплатой. В режиме подписчика оплаты нет.
+  const consentStep = subscriberMode
+    ? null
+    : ownSteps.includes('compare')
+      ? 'compare'
+      : ownSteps.includes('paymethod')
+        ? 'paymethod'
+        : null
 
   /** Смена шага: состояние + запись в историю браузера, чтобы «назад» вёл на предыдущий шаг. */
   const stepRef = useRef(stepIndex)
   useEffect(() => {
     stepRef.current = stepIndex
   }, [stepIndex])
+  // Индекс истории на входе в воронку: по нему отличаем «назад внутри шагов»
+  // от «назад на лендинг». Без этого внутренняя кнопка «Назад» на первом шаге
+  // уводила бы со страницы.
+  const flowBaseIdx = useRef<number | null>(
+    typeof (window.history.state as { idx?: number } | null)?.idx === 'number'
+      ? (window.history.state as { idx: number }).idx
+      : null,
+  )
   const setStep = useCallback(
     (next: number, replace = false) => {
       const idx = Math.min(Math.max(next, 0), lastStep)
+      const urlStep = stepFromSearch(window.location.search)
+      // Дубли одной и той же записи ломают «назад»: браузер возвращает на тот
+      // же шаг, и кажется, что он «не работает».
+      if (!replace && urlStep === idx) return
       setStepIndex(idx)
       window.scrollTo(0, 0)
       navigate({ pathname, search: searchWithStep(window.location.search, idx) }, { replace })
@@ -362,15 +389,17 @@ export function FlowRoute({
   /** Прыжок сразу на шаг оплаты (сбой генерации, отказ от превью и т.п.). */
   const goToCheckout = useCallback(
     (_ref: string) => {
-      setStep(paymentIdx >= 0 ? paymentIdx : lastStep)
+      // Автоматический прыжок: заменяем запись, чтобы «назад» не возвращал
+      // на экран генерации, который тут же прыгнет вперёд снова.
+      setStep(paymentIdx >= 0 ? paymentIdx : lastStep, true)
     },
     [setStep, paymentIdx, lastStep],
   )
 
   /** Переход к следующему своему шагу. */
   const advance = useCallback(
-    (_ref: string | null) => {
-      setStep(stepRef.current + 1)
+    (_ref: string | null, replace = false) => {
+      setStep(stepRef.current + 1, replace)
     },
     [setStep],
   )
@@ -465,9 +494,12 @@ export function FlowRoute({
           try {
             res = await save(ref)
           } catch (err) {
-            // 409 not_pending — заказ оплачен или отменён; ниже решаем, что с ним делать.
-            if (!(err instanceof Error) || err.message !== 'not_pending') throw err
-            if (await orderAlreadyPaid(ref)) return
+            // 409 not_pending — заказ оплачен или отменён; no_arm — старый
+            // черновик без плеча. В обоих случаях оплаченный уводит на свою
+            // страницу, остальное заменяется новым черновиком.
+            const code = err instanceof Error ? err.message : ''
+            if (code !== 'not_pending' && code !== 'no_arm') throw err
+            if (code === 'not_pending' && (await orderAlreadyPaid(ref))) return
           }
         }
         if (!res) {
@@ -509,8 +541,9 @@ export function FlowRoute({
         try {
           res = await save(ref)
         } catch (err) {
-          if (!(err instanceof Error) || err.message !== 'not_pending') throw err
-          if (await orderAlreadyPaid(ref)) return
+          const code = err instanceof Error ? err.message : ''
+          if (code !== 'not_pending' && code !== 'no_arm') throw err
+          if (code === 'not_pending' && (await orderAlreadyPaid(ref))) return
           ref = await createOrder(false)
           res = await save(ref)
         }
@@ -658,7 +691,17 @@ export function FlowRoute({
 
   const handleBack = useCallback(() => {
     setError(null)
-    setStep(stepRef.current - 1)
+    if (stepRef.current <= 0) return
+    const idx = typeof (window.history.state as { idx?: number } | null)?.idx === 'number'
+      ? (window.history.state as { idx: number }).idx
+      : null
+    // Внутри воронки есть своя запись — идём браузером назад, чтобы не плодить
+    // дубли. Прямой заход на ?s=5 (записи нет) — заменяем текущий шаг.
+    if (idx !== null && flowBaseIdx.current !== null && idx > flowBaseIdx.current) {
+      window.history.back()
+      return
+    }
+    setStep(stepRef.current - 1, true)
   }, [setStep])
 
   // Шаг 6: запуск генерации до оплаты и опрос статуса. Отказ по крану — не
@@ -682,7 +725,9 @@ export function FlowRoute({
         if (ready) {
           if (content.previewUrl) {
             setPreviewUrl(content.previewUrl)
-            advance(orderRef)
+            // Готовность пришла сама — заменяем запись, а не пушим: «назад» с
+            // превью не должен снова вставать на экран генерации.
+            advance(orderRef, true)
           } else {
             // Песня готова, а отрывок не собрался (нет MinIO, не тот формат) —
             // держать человека на пустом плеере незачем, ведём к оплате.
@@ -774,6 +819,20 @@ export function FlowRoute({
           shell={shell}
           value={paymentChoice?.branch ?? null}
           onChoose={(branch) => void chooseBranch(branch)}
+          renderConsents={
+            consentStep === 'paymethod'
+              ? (branch) => (
+                  <PaymentConsents
+                    entity={legalEntityForBranch(branch)}
+                    offerAgreed={offerAgreed}
+                    dataAgreed={dataAgreed}
+                    onOfferChange={setOfferAgreed}
+                    onDataChange={setDataAgreed}
+                  />
+                )
+              : undefined
+          }
+          consentsAgreed={consentStep === 'paymethod' ? offerAgreed && dataAgreed : undefined}
         />
       )}
       {current === 'speedup' && (
@@ -799,6 +858,18 @@ export function FlowRoute({
           busy={busy}
           onSubscribe={() => void choosePlan('subscription')}
           onOneTime={() => void choosePlan('onetime')}
+          consents={
+            consentStep === 'compare' ? (
+              <PaymentConsents
+                entity={legalEntityForBranch(paymentChoice?.branch ?? 'ru')}
+                offerAgreed={offerAgreed}
+                dataAgreed={dataAgreed}
+                onOfferChange={setOfferAgreed}
+                onDataChange={setDataAgreed}
+              />
+            ) : undefined
+          }
+          consentsAgreed={consentStep === 'compare' ? offerAgreed && dataAgreed : undefined}
         />
       )}
       {current === 'payment' && (
@@ -806,6 +877,12 @@ export function FlowRoute({
           shell={shell}
           amount={paymentChoice?.amount ?? config.price}
           currency={paymentChoice?.currency ?? currencyForLang(lang)}
+          orderRef={orderRef}
+          offerAgreed={offerAgreed}
+          dataAgreed={dataAgreed}
+          onOfferAgreedChange={setOfferAgreed}
+          onDataAgreedChange={setDataAgreed}
+          consentsMoved={consentStep !== null}
           provider={
             paymentChoice?.provider === 'yookassa' ||
             paymentChoice?.provider === 'stripe' ||
@@ -822,13 +899,6 @@ export function FlowRoute({
               : paymentChoice?.currency === 'RUB' ? (config.originalPriceRub ?? null) : null
           }
           perMonth={payVia === 'subscription'}
-          summary={
-            <ul className="space-y-1">
-              <li>{tr('Кому', 'For')}: {answers.recipientName.trim()}{answers.relationship ? ` (${answerText(answers.relationship, lang).toLowerCase()})` : ''}</li>
-              {answers.occasion && <li>{tr('Повод', 'Occasion')}: {answerText(answers.occasion, lang)}</li>}
-              <li>{tr('Песня придёт на', 'Song will be sent to')} {answers.email.trim()}</li>
-            </ul>
-          }
           start={(mode) => startPayment(mode, payVia === 'subscription' ? 'subscription' : 'onetime')}
           onPaid={goToOrder}
         />

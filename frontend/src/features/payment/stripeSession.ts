@@ -9,6 +9,10 @@
 export type StripeSession = {
   clientSecret: string
   publishableKey: string
+  /** Куда вернуть после оплаты: по нему же работает опрос статуса. */
+  returnUrl: string
+  /** Публичный ref заказа: /pay/stripe опрашивает его статус. */
+  orderRef?: string
 }
 
 const KEY = 'mezmo:stripe:checkout'
@@ -28,7 +32,13 @@ export function readStripeSession(): StripeSession | null {
     const parsed = JSON.parse(raw) as Partial<StripeSession>
     if (typeof parsed.clientSecret !== 'string' || !parsed.clientSecret) return null
     if (typeof parsed.publishableKey !== 'string' || !parsed.publishableKey) return null
-    return { clientSecret: parsed.clientSecret, publishableKey: parsed.publishableKey }
+    if (typeof parsed.returnUrl !== 'string' || !parsed.returnUrl) return null
+    return {
+      clientSecret: parsed.clientSecret,
+      publishableKey: parsed.publishableKey,
+      returnUrl: parsed.returnUrl,
+      ...(typeof parsed.orderRef === 'string' && parsed.orderRef ? { orderRef: parsed.orderRef } : {}),
+    }
   } catch {
     return null
   }

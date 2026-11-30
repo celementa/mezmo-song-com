@@ -92,13 +92,19 @@ export type StepProps = {
   provider: 'yookassa' | 'stripe' | 'unitpay'
   originalPrice: number
   /** Переход вперёд; шаг сам решает, когда он завершён. */
-  onNext: () => void
+  onNext: (replace?: boolean) => void
   onBack: () => void
   canGoBack: boolean
   track: StepTracker
   /** Ошибка последнего серверного действия — рисуется шагом. */
   error: string | null
   busy: boolean
+  /** Галочки согласий, вынесенные на шаг перед оплатой. */
+  offerAgreed?: boolean
+  dataAgreed?: boolean
+  onOfferAgreedChange?: (checked: boolean) => void
+  onDataAgreedChange?: (checked: boolean) => void
+  consentsMoved?: boolean
 }
 
 /**

@@ -9,11 +9,16 @@ import { Link } from 'react-router-dom'
 
 import { UnitpayCheckoutFrame } from '@/features/payment/UnitpayCheckoutFrame'
 import { clearUnitpaySession, readUnitpaySession, type UnitpaySession } from '@/features/payment/unitpaySession'
+import { usePaidStatusRedirect } from '@/features/payment/usePaidStatusRedirect'
 import { localePath, useTr } from '@/lib/lang'
 
 export function PayUnitpayRoute() {
   const tr = useTr()
   const [session] = useState<UnitpaySession | null>(() => readUnitpaySession())
+  usePaidStatusRedirect({
+    orderRef: session?.orderRef,
+    returnUrl: session?.returnUrl,
+  })
 
   // Сессию прочитали один раз при маунте; при уходе со страницы чистим, чтобы
   // следующая покупка не открыла форму прошлого заказа.

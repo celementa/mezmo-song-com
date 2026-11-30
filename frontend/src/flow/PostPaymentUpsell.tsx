@@ -100,16 +100,21 @@ export function PostPaymentUpsell({
     setBusy(true)
     setError(null)
     try {
-      const res = await apiPost<{ clientSecret?: string; publishableKey?: string }>(
+      const res = await apiPost<{ clientSecret?: string; publishableKey?: string; returnUrl?: string }>(
         `/api/orders/${encodeURIComponent(orderRef)}/subscribe`,
         {},
       )
       // Международная ветка: Stripe Billing с trial 30 дней. Форму монтируем
       // здесь же, карта привязывается сейчас, списание — через месяц.
       if (res.clientSecret) {
-        if (!res.publishableKey) throw new Error('stripe_not_configured')
+        if (!res.publishableKey || !res.returnUrl) throw new Error('stripe_not_configured')
         // Форма Stripe — на отдельной странице, как и в оплате песни.
-        saveStripeSession({ clientSecret: res.clientSecret, publishableKey: res.publishableKey })
+        saveStripeSession({
+          clientSecret: res.clientSecret,
+          publishableKey: res.publishableKey,
+          returnUrl: res.returnUrl,
+          orderRef,
+        })
         window.location.assign(localePath('/pay/stripe'))
         return
       }

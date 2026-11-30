@@ -191,16 +191,24 @@ func (s *Server) handleFlowV1Draft(w http.ResponseWriter, r *http.Request) {
 	o.Language = requestLang(r)
 	o.Flow = sql.NullString{String: "v1", Valid: true}
 	o.FunnelStage = sql.NullString{String: store.StageStarted, Valid: true}
-	// Плечо A/B-теста считается сервером от сессии, как в /api/orders/draft.
-	// Совпало с этим флоу (v2_base ведёт на /create?v=1) — заказ помечается
-	// плечом и берёт его цену; пришли напрямую мимо ротации (?v= руками,
-	// старая ссылка) — плечо не пишется, чтобы не пачкать аналитику теста.
-	if sid, _ := body["sessionId"].(string); strings.TrimSpace(sid) != "" {
-		if arm, price := s.armForRequest(ctx, r, strings.TrimSpace(sid)); arm.Route == routeCreateLatePayment {
-			o.FlowVariant = sql.NullString{String: arm.ID, Valid: true}
-			o.BasePrice = price
+	// Плечо A/B-теста — только плечо этой воронки. Раньше заказ создавался без
+	// flow_variant, если сессии досталось v2-плечо, и оплата падала на
+	// payment-branch (no_arm). Явный arm из тела принимается, если он ведёт в v1.
+	route := routeCreateLatePayment
+	sid, _ := body["sessionId"].(string)
+	arm, price, armOK := s.armForRoute(ctx, r, strings.TrimSpace(sid), route)
+	if id, _ := body["arm"].(string); id != "" {
+		if a, ok := s.enabledArmForRoute(ctx, id, route); ok {
+			arm, price, armOK = a, s.armPrice(ctx, a), true
 		}
 	}
+	if !armOK {
+		arm = defaultArmForRoute(route)
+		price = s.armPrice(ctx, arm)
+		log.Printf("[flow] v1 draft: включённых v1-плеч нет — беру %s", arm.ID)
+	}
+	o.FlowVariant = sql.NullString{String: arm.ID, Valid: true}
+	o.BasePrice = price
 	if s.paymentsConfigured() {
 		o.PaymentStatus = store.PaymentPending
 	}
@@ -256,6 +264,7 @@ func (s *Server) handleFlowV2Start(w http.ResponseWriter, r *http.Request) {
 		Email       string         `json:"email"`
 		Phone       string         `json:"phone"`
 		SessionID   string         `json:"sessionId"`
+		Arm         string         `json:"arm"`
 		GAClientID  string         `json:"gaClientId"`
 		YMClientID  string         `json:"ymClientId"`
 		Attribution map[string]any `json:"attribution"`
@@ -293,14 +302,23 @@ func (s *Server) handleFlowV2Start(w http.ResponseWriter, r *http.Request) {
 	if s.paymentsConfigured() {
 		o.PaymentStatus = store.PaymentPending
 	}
-	// Печать плеча — как в handleFlowV1Draft: только когда серверное
-	// назначение сессии действительно этот флоу (v2_prepay → /create?v=2).
-	if sid := strings.TrimSpace(body.SessionID); sid != "" {
-		if arm, price := s.armForRequest(ctx, r, sid); arm.Route == routeCreatePrepay {
-			o.FlowVariant = sql.NullString{String: arm.ID, Valid: true}
-			o.BasePrice = price
-		}
+	// Печать плеча: заказ обязан получить плечо СВОЕЙ воронки. Раньше здесь
+	// стояла только проверка arm.Route == v2: сессии, которой ротация назначила
+	// v1-плечо, создавали заказ без flow_variant, и payment-branch отвечал 400.
+	// Теперь ротация идёт по подмножеству v2-плеч, а явный arm из ссылки/тела
+	// принимается, только если он ведёт в эту же воронку.
+	sid := strings.TrimSpace(body.SessionID)
+	arm, price, armOK := s.armForRoute(ctx, r, sid, routeCreatePrepay)
+	if a, ok := s.enabledArmForRoute(ctx, body.Arm, routeCreatePrepay); ok {
+		arm, price, armOK = a, s.armPrice(ctx, a), true
 	}
+	if !armOK {
+		arm = defaultArmForRoute(routeCreatePrepay)
+		price = s.armPrice(ctx, arm)
+		log.Printf("[flow] v2 start: включённых v2-плеч нет — беру %s", arm.ID)
+	}
+	o.FlowVariant = sql.NullString{String: arm.ID, Valid: true}
+	o.BasePrice = price
 	if body.GAClientID != "" {
 		o.GAClientID = sql.NullString{String: body.GAClientID, Valid: true}
 	}

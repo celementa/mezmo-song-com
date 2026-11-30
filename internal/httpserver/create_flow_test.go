@@ -112,6 +112,14 @@ func TestFlowV2_StartThenConfig(t *testing.T) {
 	if o.Flow.String != "v2" || !strings.Contains(o.CustomerJSON, "buyer@x.ru") {
 		t.Fatalf("order=%+v", o)
 	}
+	// Заказ без плеча не должен существовать: payment-branch на него ответит
+	// no_arm, и человек не сможет выбрать ни рубли, ни доллары.
+	if !o.FlowVariant.Valid || o.FlowVariant.String == "" {
+		t.Fatalf("v2 order must have flow_variant, got %+v", o)
+	}
+	if o.BasePrice <= 0 {
+		t.Fatalf("v2 order base price = %d, want arm price", o.BasePrice)
+	}
 	if hasSongConfig(o) {
 		t.Fatal("v2 order must start without song config")
 	}

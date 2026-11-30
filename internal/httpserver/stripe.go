@@ -492,6 +492,7 @@ func (s *Server) initiateStripeUpsell(w http.ResponseWriter, r *http.Request, o 
 		"clientSecret":   result.ClientSecret,
 		"publishableKey": s.Config.StripePublishableKey,
 		"sessionId":      result.ID,
+		"returnUrl":      s.publicOrderURL(o.ID),
 	})
 }
 

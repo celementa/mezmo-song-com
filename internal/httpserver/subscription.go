@@ -134,10 +134,7 @@ func (s *Server) handleSubscriptionStart(w http.ResponseWriter, r *http.Request)
 		mode = payment.ModeRedirect
 	}
 	email := strings.ToLower(strings.TrimSpace(body.Email))
-	if email == "" || !strings.Contains(email, "@") {
-		writeJSON(w, 400, map[string]string{"error": "email_required"})
-		return
-	}
+	name := strings.TrimSpace(body.Name)
 
 	// Цена плеча: /subscribe приходит из апсейла воронки с orderRef, и экран
 	// уже обещал цену подписки этого плеча. Цену из тела запроса не берём —
@@ -164,12 +161,28 @@ func (s *Server) handleSubscriptionStart(w http.ResponseWriter, r *http.Request)
 			writeJSON(w, 409, map[string]string{"error": "order_currency_not_supported"})
 			return
 		}
+		order = &o
+		// Апсейл после оплаты уже знает, на какой email пришла песня и как
+		// зовут покупателя: заставлять вводить их второй раз — лишний шаг.
+		// Email берём из заказа, если фронт его не прислал; явно другой адрес
+		// по-прежнему отклоняем.
 		orderEmail, _ := orderCustomer(o)
-		if !strings.EqualFold(strings.TrimSpace(orderEmail), email) {
+		if email == "" {
+			email = strings.ToLower(strings.TrimSpace(orderEmail))
+		} else if !strings.EqualFold(strings.TrimSpace(orderEmail), email) {
 			writeJSON(w, 409, map[string]string{"error": "order_email_mismatch"})
 			return
 		}
-		order = &o
+		if name == "" {
+			name, _ = jsonField(o.InputPayloadJSON, "yourName")
+			if name == "" {
+				name = jsonRecipient(o.InputPayloadJSON)
+			}
+		}
+	}
+	if email == "" || !strings.Contains(email, "@") {
+		writeJSON(w, 400, map[string]string{"error": "email_required"})
+		return
 	}
 
 	// Продление по ссылке из письма (?sid=): страница показала цену именно
@@ -184,7 +197,7 @@ func (s *Server) handleSubscriptionStart(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	sub, err := store.UpsertPendingSubscriptionLang(ctx, s.DB, email, body.Name, requestLang(r).String)
+	sub, err := store.UpsertPendingSubscriptionLang(ctx, s.DB, email, name, requestLang(r).String)
 	if err == store.ErrSubscriptionActive {
 		writeJSON(w, 409, map[string]string{"error": "already_active"})
 		return
@@ -1089,6 +1102,9 @@ func (s *Server) subSubscribeURL(sub store.Subscription) string {
 // sendSubscriptionMail — письмо подписчику. errEmailDisabled означает, что
 // письмо выключено на /admin/emails. Подстановки шаблона о подписке (кабинет,
 // отмена, цена, даты) собираются здесь для любого письма, extra — сверх них.
+//
+// В шаблонах Unisender печатать {{price_label}}, а не {{price}} + «₽»: у
+// Stripe подписка в долларах, и «15 ₽» вместо «$15» — реальная ошибка.
 func (s *Server) sendSubscriptionMail(kind string, sub store.Subscription, subject, body string, extra map[string]string) error {
 	if s.Config.SMTPHost == "" {
 		log.Printf("[sub] mail %q to=%s skipped: SMTP not configured", subject, sub.Email)

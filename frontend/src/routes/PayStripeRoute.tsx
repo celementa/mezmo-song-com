@@ -10,12 +10,19 @@ import { Link } from 'react-router-dom'
 
 import { StripeEmbeddedCheckout } from '@/features/payment/StripeCheckout'
 import { clearStripeSession, readStripeSession, type StripeSession } from '@/features/payment/stripeSession'
+import { usePaidStatusRedirect } from '@/features/payment/usePaidStatusRedirect'
 import { localePath, useTr } from '@/lib/lang'
 
 export function PayStripeRoute() {
   const tr = useTr()
   const [session] = useState<StripeSession | null>(() => readStripeSession())
   const [failed, setFailed] = useState(false)
+  // Embedded Checkout уводит на return_url сам, но на мобильном 3-D Secure
+  // может открыться отдельным окном — статус заказа подстрахует возврат.
+  usePaidStatusRedirect({
+    orderRef: session?.orderRef,
+    returnUrl: session?.returnUrl,
+  })
 
   // Сессию прочитали один раз при маунте; при уходе со страницы чистим, чтобы
   // следующая покупка не открыла форму прошлого заказа.

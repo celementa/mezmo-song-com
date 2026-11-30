@@ -9,6 +9,8 @@
 export type YookassaSession = {
   confirmationToken: string
   returnUrl: string
+  /** Публичный ref заказа: страница /pay/yookassa опрашивает его статус. */
+  orderRef?: string
 }
 
 const KEY = 'mezmo:yookassa:checkout'
@@ -28,7 +30,11 @@ export function readYookassaSession(): YookassaSession | null {
     const parsed = JSON.parse(raw) as Partial<YookassaSession>
     if (typeof parsed.confirmationToken !== 'string' || !parsed.confirmationToken) return null
     if (typeof parsed.returnUrl !== 'string' || !parsed.returnUrl) return null
-    return { confirmationToken: parsed.confirmationToken, returnUrl: parsed.returnUrl }
+    return {
+      confirmationToken: parsed.confirmationToken,
+      returnUrl: parsed.returnUrl,
+      ...(typeof parsed.orderRef === 'string' && parsed.orderRef ? { orderRef: parsed.orderRef } : {}),
+    }
   } catch {
     return null
   }

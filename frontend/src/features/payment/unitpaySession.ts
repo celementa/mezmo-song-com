@@ -8,6 +8,8 @@
 export type UnitpaySession = {
   widgetUrl: string
   returnUrl: string
+  /** Публичный ref заказа: /pay/unitpay опрашивает его статус. */
+  orderRef?: string
 }
 
 const KEY = 'mezmo:unitpay:checkout'
@@ -27,7 +29,11 @@ export function readUnitpaySession(): UnitpaySession | null {
     const parsed = JSON.parse(raw) as Partial<UnitpaySession>
     if (typeof parsed.widgetUrl !== 'string' || !parsed.widgetUrl) return null
     if (typeof parsed.returnUrl !== 'string' || !parsed.returnUrl) return null
-    return { widgetUrl: parsed.widgetUrl, returnUrl: parsed.returnUrl }
+    return {
+      widgetUrl: parsed.widgetUrl,
+      returnUrl: parsed.returnUrl,
+      ...(typeof parsed.orderRef === 'string' && parsed.orderRef ? { orderRef: parsed.orderRef } : {}),
+    }
   } catch {
     return null
   }

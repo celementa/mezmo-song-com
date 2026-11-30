@@ -82,6 +82,9 @@ export function FlowEntry({ subscriberMode = false }: { subscriberMode?: boolean
     new URLSearchParams(search).forEach((value, key) => {
       if (!params.has(key)) params.set(key, value)
     })
+    // Плечо из ответа сервера — в адрес, даже если его не было в исходной
+    // ссылке: иначе /create?v=2 создаёт заказ без flow_variant и оплата падает.
+    if (!params.has('arm') && state.config.flowVariant) params.set('arm', state.config.flowVariant)
     const query = params.toString()
     return <Navigate to={{ pathname: localePath(routePath), search: query ? `?${query}` : '', hash }} replace />
   }

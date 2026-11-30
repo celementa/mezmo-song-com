@@ -310,6 +310,82 @@ func (s *Server) armForRequest(ctx context.Context, r *http.Request, sessionID s
 	return s.armForSession(ctx, sessionID)
 }
 
+// flowRouteForVariant — маршрут воронки по ?v=1 / ?v=2. Пусто — вариант не
+// задан, работает обычная ротация.
+func flowRouteForVariant(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "v1":
+		return routeCreateLatePayment
+	case "2", "v2":
+		return routeCreatePrepay
+	}
+	return ""
+}
+
+// enabledArmForRoute — включённое плечо по id, если оно ведёт в нужную воронку.
+// Id приходит из ссылки или тела запроса, поэтому проверяем и маршрут: иначе
+// ?arm=variant3-990 на /create?v=2 снова создал бы заказ без цены v2-плеча.
+func (s *Server) enabledArmForRoute(ctx context.Context, id, route string) (flowArm, bool) {
+	if strings.TrimSpace(id) == "" || route == "" {
+		return flowArm{}, false
+	}
+	named, ok := armByName(id)
+	if !ok || named.Route != route {
+		return flowArm{}, false
+	}
+	arm, ok := s.enabledArm(ctx, named.ID)
+	return arm, ok
+}
+
+// armForRoute — плечо, которое гарантированно ведёт в воронку route.
+//
+// Сначала явный выбор: ?arm= из ссылки, затем закреплённая кука, — но только
+// если выбранное плечо относится к этой же воронке. Иначе ротация идёт по
+// подмножеству плеч этой воронки: сессия, которой ротация назначила
+// variant3-990, не должна создавать заказ в /create без flow_variant.
+//
+// Если подходящих плеч в ротации нет (например, все v2-плечи выключили, а
+// прямую ссылку /create?v=2 всё ещё открывают), возвращаем false — вызывающий
+// сам решает, подставить ли дефолтное плечо. Молча создавать заказ без плеча
+// нельзя: оплата такого заказа падает на payment-branch.
+func (s *Server) armForRoute(ctx context.Context, r *http.Request, sessionID, route string) (flowArm, int, bool) {
+	if route == "" {
+		arm, price := s.armForRequest(ctx, r, sessionID)
+		return arm, price, true
+	}
+	if arm, ok := s.enabledArmForRoute(ctx, r.URL.Query().Get("arm"), route); ok {
+		return arm, s.armPrice(ctx, arm), true
+	}
+	if arm, ok := s.forcedArm(ctx, r); ok && arm.Route == route {
+		return arm, s.armPrice(ctx, arm), true
+	}
+	arms := make([]flowArm, 0, len(s.enabledArms(ctx)))
+	for _, arm := range s.enabledArms(ctx) {
+		if arm.Route == route {
+			arms = append(arms, arm)
+		}
+	}
+	if len(arms) == 0 {
+		return flowArm{}, 0, false
+	}
+	arm := pickArm(sessionID, arms, store.FlowArmWeights(ctx, s.DB))
+	return arm, s.armPrice(ctx, arm), true
+}
+
+// defaultArmForRoute — запасное плечо, когда в ротации не осталось ни одного
+// плеча этой воронки. Прямую ссылку /create?v=2 всё ещё могут открыть, и
+// создавать заказ без плеча нельзя: оплата упадёт. Админка выключает плечи
+// осознанно, поэтому в лог пишем предупреждение (см. вызывающих).
+func defaultArmForRoute(route string) flowArm {
+	switch route {
+	case routeCreatePrepay:
+		return flowArms[ArmComPrepay990]
+	case routeCreateLatePayment:
+		return flowArms[ArmCom990]
+	}
+	return flowArm{}
+}
+
 // armFallbackPrice — цена плеча, когда настройки цены нет: цена из определения
 // плеча (переопределяется на /admin/settings).
 func (s *Server) armFallbackPrice(arm flowArm) int {
@@ -504,7 +580,19 @@ func (s *Server) handlePublicFlow(w http.ResponseWriter, r *http.Request) {
 	session := strings.TrimSpace(r.URL.Query().Get("sid"))
 	var arm flowArm
 	var price int
-	if pinned, ok := s.pinForcedArm(ctx, w, r, session); ok {
+	// ?v=1/2 приходит с /create: там фронт мог закрепить вариант в localStorage
+	// и открыть страницу без ?arm. Ротация обязана выбрать плечо ТОЙ ЖЕ
+	// воронки, иначе заказ создастся без flow_variant и оплата упадёт.
+	route := flowRouteForVariant(r.URL.Query().Get("v"))
+	if route != "" {
+		if a, p, ok := s.armForRoute(ctx, r, session, route); ok {
+			arm, price = a, p
+		} else {
+			arm = defaultArmForRoute(route)
+			price = s.armPrice(ctx, arm)
+			log.Printf("[flow] v=%s: включённых плеч этой воронки нет — отдаю %s", r.URL.Query().Get("v"), arm.ID)
+		}
+	} else if pinned, ok := s.pinForcedArm(ctx, w, r, session); ok {
 		arm, price = pinned, s.armPrice(ctx, pinned)
 	} else {
 		arm, price = s.armForRequest(ctx, r, session)

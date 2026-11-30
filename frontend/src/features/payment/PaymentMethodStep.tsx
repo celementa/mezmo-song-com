@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Check } from 'lucide-react'
 
 import { StepShell } from '@/routes/create/StepShell'
@@ -24,22 +24,28 @@ export function PaymentMethodStep({
   shell,
   value,
   onChoose,
+  renderConsents,
+  consentsAgreed,
 }: {
   shell: Shell
   value: PaymentBranch | null
   onChoose: (branch: PaymentBranch) => void
+  /** Галочки согласий для выбранной ветки (юрлицо зависит от неё). */
+  renderConsents?: (branch: PaymentBranch) => ReactNode
+  /** undefined — согласий на этом шаге нет; false — не приняты, дальше нельзя. */
+  consentsAgreed?: boolean
 }) {
   const tr = useTr()
   const lang = useLang()
   const [choice, setChoice] = useState<PaymentBranch | null>(value)
-  useEffect(() => {
-    if (value) setChoice(value)
-  }, [value])
+  // value приходит с сервера после выбора; choice — локальный клик. Берём
+  // первое непустое, без setState в эффекте (react-hooks/set-state-in-effect).
+  const selected = choice ?? value
 
   const ruOption = (
     <PaymentOption
       key="ru"
-      selected={choice === 'ru'}
+      selected={selected === 'ru'}
       onSelect={() => setChoice('ru')}
       flag="🇷🇺"
       title={tr('Российская карта', 'Russian card')}
@@ -50,7 +56,7 @@ export function PaymentMethodStep({
   const intlOption = (
     <PaymentOption
       key="intl"
-      selected={choice === 'intl'}
+      selected={selected === 'intl'}
       onSelect={() => setChoice('intl')}
       flag="🌍"
       title={tr('Международная карта', 'International card')}
@@ -70,9 +76,9 @@ export function PaymentMethodStep({
       )}
       primaryLabel={tr('Продолжить', 'Continue')}
       onPrimary={() => {
-        if (choice) onChoose(choice)
+        if (selected) onChoose(selected)
       }}
-      primaryDisabled={!choice || shell.busy}
+      primaryDisabled={!selected || shell.busy || consentsAgreed === false}
     >
       {/* На EN большинство платит международной картой — она первой, а названия
           российских методов там латиницей. */}
@@ -85,6 +91,7 @@ export function PaymentMethodStep({
           'Payment is processed on the provider’s secure page. We never see your card details.',
         )}
       </p>
+      {selected ? renderConsents?.(selected) : null}
     </StepShell>
   )
 }
