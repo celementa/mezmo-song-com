@@ -56,7 +56,11 @@ export function CompareStep({
         'Подписка дешевле разовой покупки и даёт песни каждый месяц, а не одну.',
         'A subscription costs less than a single song and gives you a new song every month, not just one.',
       )}
-      primaryLabel={tr('Продолжить', 'Continue')}
+      primaryLabel={
+        choice === 'subscription'
+          ? tr(`Оплатить ${fmt(subscriptionPrice)}/мес`, `Pay ${fmt(subscriptionPrice)}/mo`)
+          : tr(`Оплатить ${fmt(oneTimePrice)}`, `Pay ${fmt(oneTimePrice)}`)
+      }
       onPrimary={choice === 'subscription' ? onSubscribe : onOneTime}
       primaryDisabled={consentsAgreed === false || busy}
     >
@@ -79,6 +83,29 @@ export function CompareStep({
           items={[tr('1 готовая песня', '1 finished song'), tr('Доступ навсегда', 'Lifetime access')]}
         />
       </div>
+      {/* Условия автосписания — до кнопки оплаты: тариф сразу открывает форму
+          провайдера, а по требованиям банка человек должен увидеть их заранее. */}
+      {choice === 'subscription' ? (
+        <p className="mt-4 rounded-2xl border border-[#EFE4D2] bg-[#FDFBF7] p-3.5 text-xs leading-relaxed text-[#6b6259]">
+          {tr(
+            `Подписка продлевается автоматически: ${fmt(subscriptionPrice)} списывается с карты каждый месяц, пока вы её не отмените. Отменить можно в любой момент в личном кабинете или по ссылке в письме — доступ сохранится до конца оплаченного периода.`,
+            `Your subscription renews automatically: ${fmt(subscriptionPrice)} is charged to your card every month until you cancel. You can cancel anytime in your account or via the link in our emails, and access continues until the end of the paid period.`,
+          )}
+        </p>
+      ) : null}
+      {/* Российская ветка: VPN ломает оплату — банк видит зарубежный IP и
+          отклоняет платёж. Предупреждаем до нажатия кнопки оплаты. */}
+      {currency === 'RUB' ? (
+        <div className="mt-4 rounded-2xl border border-[#EAD3A6] bg-[#FFF7E6] p-3.5 text-xs leading-relaxed text-[#6b5320]">
+          <p className="font-bold">{tr('Выключите VPN перед оплатой', 'Turn off VPN before paying')}</p>
+          <p className="mt-1">
+            {tr(
+              'Российские карты и СБП не проходят с зарубежного IP — банк отклонит платёж. Отключите VPN, обновите страницу и попробуйте снова.',
+              'Russian cards and SBP do not work from a foreign IP — the bank will decline the payment. Turn off the VPN, reload the page and try again.',
+            )}
+          </p>
+        </div>
+      ) : null}
       {consents}
     </StepShell>
   )

@@ -19,65 +19,15 @@ import { intlLocale, localePath, useLang, useTr } from '@/lib/lang'
 import { legalEntityForProvider, type LegalEntity } from '@/lib/site'
 import { PaymentLogos } from '@/components/landing/PaymentLogos'
 import { PaymentConsents } from './PaymentConsents'
-import { saveStripeSession } from './stripeSession'
-import { saveUnitpaySession } from './unitpaySession'
-import { saveYookassaSession } from './yookassaSession'
+import {
+  SETTLED_ERRORS,
+  paymentErrorText,
+  startProviderPayment,
+  type PaymentMode,
+  type PaymentStart,
+} from './paymentStart'
 
-export type PaymentMode = 'embedded' | 'redirect'
-
-/** Ответ любой ручки, заводящей платёж (initiate-payment и т. п.). */
-export type PaymentStart = {
-  /** Кто выставил счёт: от него зависит, какую форму показывать. */
-  provider?: 'yookassa' | 'stripe' | 'unitpay'
-  confirmationUrl?: string
-  /** Форма UnitPay для открытия во iframe и куда вести после оплаты в нём. */
-  widgetUrl?: string
-  returnUrl?: string
-  /** Встроенная форма Stripe: client_secret и публичный ключ. */
-  clientSecret?: string
-  publishableKey?: string
-  sessionId?: string
-  /** Виджет ЮKassa: confirmation_token из платежа и адрес возврата. */
-  confirmationToken?: string
-  paymentId?: string
-  /** Оплата не нужна: цена 0 или mock-режим стенда. */
-  paid?: boolean
-  activated?: boolean
-  /** Подписка на этот email уже была: песня вошла в неё без оплаты. */
-  existing?: boolean
-  accessUntil?: string | null
-  orderId?: string
-}
-
-/** Заказ уже оплачен — уведомление UnitPay просто не доехало до сервера. */
-const SETTLED_ERRORS = ['already_paid', 'not_pending']
-
-/**
- * Текст на отказ сервера. Отказы разных причин раньше выглядели одинаково
- * («Не получилось перейти к оплате»), и человек не понимал, что именно
- * произошло и что делать дальше.
- */
-function paymentErrorText(msg: string, tr: (ru: string, en: string) => string): string {
-  if (msg === 'subscriptions_unavailable') {
-    return tr(
-      'Подписку нельзя оформить этим способом оплаты. Вернитесь назад и выберите оплату одной песни.',
-      'A subscription cannot be purchased with this payment method. Go back and choose a one-time song.',
-    )
-  }
-  if (msg === 'price_unavailable') {
-    return tr(
-      'Цена для этого способа оплаты не настроена. Попробуйте другой способ.',
-      'The price for this payment method is not configured. Please choose another method.',
-    )
-  }
-  if (msg === 'payments_unavailable') {
-    return tr(
-      'Оплата этим способом временно недоступна. Попробуйте другой способ или повторите через пару минут.',
-      'This payment method is temporarily unavailable. Try another one or retry in a couple of minutes.',
-    )
-  }
-  return tr('Не получилось перейти к оплате. Попробуйте ещё раз.', "Couldn't open payment. Please try again.")
-}
+export type { PaymentMode, PaymentStart } from './paymentStart'
 
 export function UnitPayCheckout({
   shell,
@@ -178,65 +128,18 @@ export function UnitPayCheckout({
     setError(null)
     setBusy(true)
     try {
-      // ЮKassa и Stripe показывают свою форму прямо на сайте; UnitPay —
-      // редиректом (в тестовом режиме) либо своим виджетом (widgetUrl).
-      //
-      // На мобильном для ЮKassa выбираем redirect: виджет с СБП уводит оплату
-      // в банк/новую вкладку, и `success` в исходной вкладке не приходит.
-      // Redirect-страница ЮKassa сама возвращает на return_url.
-      const mobile = window.matchMedia('(max-width: 767px)').matches
-      const mode: PaymentMode =
-        provider === 'stripe' || (provider === 'yookassa' && !mobile) ? 'embedded' : 'redirect'
-      const res = await start(mode)
-      if ((res.provider === 'stripe' || provider === 'stripe') && res.clientSecret) {
-        if (!res.publishableKey || !res.returnUrl) {
-          setError(tr('Stripe не настроен. Попробуйте другой способ оплаты.', 'Stripe is not configured. Please choose another payment method.'))
-          return
-        }
-        // Форма Stripe открывается на отдельной странице: на экране только она,
-        // без сводки, согласия и прокрутки. client_secret — в sessionStorage.
-        saveStripeSession({
-          clientSecret: res.clientSecret,
-          publishableKey: res.publishableKey,
-          returnUrl: res.returnUrl,
-          ...(orderRef ? { orderRef } : {}),
-        })
-        window.location.assign(localePath('/pay/stripe'))
+      const outcome = await startProviderPayment(start, { provider, orderRef })
+      if (outcome.kind === 'redirected') return
+      if (outcome.kind === 'existing') {
+        setExistingSub({ accessUntil: outcome.accessUntil, orderId: outcome.orderId })
         return
       }
-      if (res.confirmationToken && res.returnUrl) {
-        // Форма ЮKassa открывается на отдельной странице: на экране только она,
-        // без сводки и автоскролла. confirmation_token — в sessionStorage.
-        saveYookassaSession({
-          confirmationToken: res.confirmationToken,
-          returnUrl: res.returnUrl,
-          ...(orderRef ? { orderRef } : {}),
-        })
-        window.location.assign(localePath('/pay/yookassa'))
-        return
-      }
-      if (res.widgetUrl && res.returnUrl) {
-        // Форма UnitPay тоже открывается отдельным экраном: на странице только
-        // iframe провайдера, без сводки заказа под ним.
-        saveUnitpaySession({
-          widgetUrl: res.widgetUrl,
-          returnUrl: res.returnUrl,
-          ...(orderRef ? { orderRef } : {}),
-        })
-        window.location.assign(localePath('/pay/unitpay'))
-        return
-      }
-      if (res.confirmationUrl) {
-        window.location.assign(res.confirmationUrl)
-        return
-      }
-      if (res.existing && res.orderId) {
-        setExistingSub({ accessUntil: res.accessUntil ?? null, orderId: res.orderId })
-        setBusy(false)
-        return
-      }
-      if (res.paid || res.activated) {
+      if (outcome.kind === 'paid') {
         onPaid()
+        return
+      }
+      if (outcome.kind === 'failed' && outcome.stripeNotConfigured) {
+        setError(tr('Stripe не настроен. Попробуйте другой способ оплаты.', 'Stripe is not configured. Please choose another payment method.'))
         return
       }
       setError(tr('Не получилось перейти к оплате. Попробуйте ещё раз.', "Couldn't open payment. Please try again."))
@@ -247,8 +150,9 @@ export function UnitPayCheckout({
         return
       }
       setError(paymentErrorText(msg, tr))
+    } finally {
+      setBusy(false)
     }
-    setBusy(false)
   }
 
   const linkClass = 'font-semibold text-[#8a6621] underline underline-offset-2 hover:text-[#151210]'

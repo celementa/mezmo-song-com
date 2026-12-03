@@ -21,6 +21,7 @@ import { canSellSubscription } from '@/features/payment/capabilities'
 import { currencyForLang } from '@/lib/currency'
 import { legalEntityForBranch } from '@/lib/site'
 import type { PaymentMode, PaymentStart } from '@/features/payment/UnitPayCheckout'
+import { SETTLED_ERRORS, paymentErrorText, startProviderPayment } from '@/features/payment/paymentStart'
 
 /**
  * Флоу варианта 1 (см. CLAUDE.md, «A/B-тесты флоу»).
@@ -30,9 +31,10 @@ import type { PaymentMode, PaymentStart } from '@/features/payment/UnitPayChecko
  * случай, если /api/public/flow недоступен. Смешивать их в одном файле значило
  * бы рисковать работающими продажами ради нового теста.
  *
- * Оплата — виджет ЮKassa на шаге payment (редирект — фолбэк), шаги после
- * оплаты (апсейл подписки, стемы, готово) — на /order/{ref}: этот компонент
- * владеет всем до оплаты включительно.
+ * Оплата — виджет ЮKassa: в ценовых плечах её открывает выбор тарифа, в
+ * остальных — шаг payment (редирект — фолбэк). Шаги после оплаты (апсейл
+ * подписки, стемы, готово) — на /order/{ref}: этот компонент владеет всем до
+ * оплаты включительно.
  */
 
 /** Шаги, которые рисует этот компонент. Остальные из config.steps — чужие. */
@@ -151,6 +153,9 @@ export function FlowRoute({
       )
   const lastStep = ownSteps.length - 1
   const paymentIdx = ownSteps.indexOf('payment')
+  // Откуда начинается оплата: у ценовых плеч отдельного экрана payment нет,
+  // и стартовая точка — compare (последний свой шаг).
+  const checkoutIdx = paymentIdx >= 0 ? paymentIdx : lastStep
   const paymentMethodIdx = ownSteps.indexOf('paymethod')
   const current = ownSteps[Math.min(stepIndex, lastStep)] ?? 'recipient'
   // Куда переносим галочки: compare (ценовые плечи) или paymethod (990), что
@@ -248,7 +253,12 @@ export function FlowRoute({
           setStep(0, true)
           return
         }
-        const back = Math.min(stepRef.current, Math.max(paymentIdx - 1, 0))
+        // Без отдельного экрана оплаты (ценовые плечи) возвращаемся на
+        // сравнение тарифов, а не на шаг перед ним.
+        const back = Math.min(
+          stepRef.current,
+          paymentIdx >= 0 ? Math.max(paymentIdx - 1, 0) : lastStep,
+        )
         saveFlowDraft({ flowVariant: config.flowVariant, answers, orderRef, stepIndex: back, payVia, paid: true })
         setStep(back, true)
       })
@@ -261,7 +271,7 @@ export function FlowRoute({
     return () => {
       alive = false
     }
-  }, [checkingPaid, draftOrderRef, fromHistory, setStep, paymentIdx, paymentMethodIdx, config.flowVariant, answers, orderRef, payVia, tr])
+  }, [checkingPaid, draftOrderRef, fromHistory, setStep, paymentIdx, lastStep, paymentMethodIdx, config.flowVariant, answers, orderRef, payVia, tr])
 
   // Возврат с оплаты или по ссылке из письма: ветка и валюта уже записаны в
   // заказ. Восстанавливаем их, чтобы человек попал в свою ветку, а не увидел
@@ -386,14 +396,14 @@ export function FlowRoute({
     setError(null)
   }, [])
 
-  /** Прыжок сразу на шаг оплаты (сбой генерации, отказ от превью и т.п.). */
+  /** Прыжок сразу на оплату (сбой генерации, отказ от превью и т.п.). */
   const goToCheckout = useCallback(
     (_ref: string) => {
       // Автоматический прыжок: заменяем запись, чтобы «назад» не возвращал
       // на экран генерации, который тут же прыгнет вперёд снова.
-      setStep(paymentIdx >= 0 ? paymentIdx : lastStep, true)
+      setStep(checkoutIdx, true)
     },
-    [setStep, paymentIdx, lastStep],
+    [setStep, checkoutIdx],
   )
 
   /** Переход к следующему своему шагу. */
@@ -518,7 +528,9 @@ export function FlowRoute({
   )
 
   /**
-   * Выбор тарифа на экране сравнения: цена и план фиксируются до оплаты.
+   * Выбор тарифа на экране сравнения: цена и план фиксируются, и сразу
+   * открывается форма оплаты. Отдельного экрана «Ваш заказ» в ценовых плечах
+   * нет — лишний шаг только терял людей перед оплатой.
    *
    * Переход на этот экран по истории браузера после оплаты — штатный: «назад»
    * со страницы заказа встаёт на шаг перед оплатой, а в ценовом плече это и
@@ -535,8 +547,8 @@ export function FlowRoute({
       setPayVia(plan === 'subscription' ? 'subscription' : 'order')
       setBusy(true)
       setError(null)
+      let ref = orderRef
       try {
-        let ref = orderRef
         let res: PaymentChoice
         try {
           res = await save(ref)
@@ -548,14 +560,46 @@ export function FlowRoute({
           res = await save(ref)
         }
         setPaymentChoice(res)
-        advance(ref)
-      } catch {
-        setError(tr('Не получилось сохранить тариф. Попробуйте ещё раз.', "Couldn't save the plan. Please try again."))
+        // Провайдер ветки: у только что сохранённого тарифа он уже посчитан
+        // сервером, запасной вариант — настройка ветки из конфига плеча.
+        const provider =
+          res.provider === 'yookassa' || res.provider === 'stripe' || res.provider === 'unitpay'
+            ? res.provider
+            : res.currency === 'RUB'
+              ? config.ruProvider
+              : config.intlProvider
+        const outcome = await startProviderPayment(
+          (mode) =>
+            apiPost<PaymentStart>(`/api/orders/${encodeURIComponent(ref)}/initiate-payment`, { mode, plan }),
+          { provider, orderRef: ref },
+        )
+        if (outcome.kind === 'redirected') return
+        if (outcome.kind === 'existing') {
+          // Песня уже входит в активную подписку — платить нечего.
+          navigate(localePath(`/order/${encodeURIComponent(outcome.orderId)}`))
+          return
+        }
+        if (outcome.kind === 'paid') {
+          navigate(localePath(`/order/${encodeURIComponent(ref)}`))
+          return
+        }
+        if (outcome.kind === 'failed' && outcome.stripeNotConfigured) {
+          setError(tr('Stripe не настроен. Попробуйте другой способ оплаты.', 'Stripe is not configured. Please choose another payment method.'))
+          return
+        }
+        setError(tr('Не получилось перейти к оплате. Попробуйте ещё раз.', "Couldn't open payment. Please try again."))
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : ''
+        if (SETTLED_ERRORS.includes(msg)) {
+          navigate(localePath(`/order/${encodeURIComponent(ref)}`))
+          return
+        }
+        setError(paymentErrorText(msg, tr))
       } finally {
         setBusy(false)
       }
     },
-    [orderRef, paymentChoice?.branch, orderAlreadyPaid, createOrder, advance, tr],
+    [orderRef, paymentChoice?.branch, orderAlreadyPaid, createOrder, navigate, config.ruProvider, config.intlProvider, tr],
   )
 
   /**

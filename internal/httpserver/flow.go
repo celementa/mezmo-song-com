@@ -93,6 +93,8 @@ var variant1Steps = []string{
 
 // Ценовое плечо: выбор «разовая vs подписка» показывается ДО оплаты, а апсейл
 // подписки после оплаты не повторяется — человек уже ответил на этот вопрос.
+// Экран payment в этом плече убирает handlePublicFlow: тариф сразу открывает
+// форму оплаты, и промежуточной сводки заказа нет.
 var variant1PriceSteps = []string{
 	StepRecipient, StepOccasion, StepEmail, StepEmotion, StepStory,
 	StepGenerating, StepPreview, StepPayMethod, StepSpeedup, StepCompare, StepPayment,
@@ -623,6 +625,15 @@ func (s *Server) handlePublicFlow(w http.ResponseWriter, r *http.Request) {
 		// после: ценовое плечо продаёт свою разовую цену.
 		if !s.subscriptionsAvailable() {
 			steps = withoutSteps(steps, StepCompare, StepSubscription)
+		}
+		// Ценовые плечи: тариф выбирается на экране сравнения и сразу открывает
+		// форму оплаты, отдельного экрана «Ваш заказ» нет. Оставляем его только
+		// там, где сравнение может выпасть (ветка без рекуррентки): иначе
+		// платить будет не с чего.
+		if slices.Contains(steps, StepCompare) &&
+			s.branchSellsSubscriptions(store.PaymentRUProvider(ctx, s.DB)) &&
+			s.branchSellsSubscriptions(store.PaymentIntlProvider(ctx, s.DB)) {
+			steps = withoutSteps(steps, StepPayment)
 		}
 	}
 

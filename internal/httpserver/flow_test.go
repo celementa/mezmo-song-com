@@ -866,12 +866,41 @@ func TestFlowHidesSubscriptionStepsWithoutProvider(t *testing.T) {
 	if flow.Price != 19 {
 		t.Fatalf("цена = %d, ожидалась разовая 19", flow.Price)
 	}
+	// Сравнения нет — оплата должна остаться, иначе купить нечего.
+	if !slices.Contains(flow.Steps, StepPayment) {
+		t.Fatalf("без сравнения пропал и экран оплаты: %v", flow.Steps)
+	}
 
 	req := httptest.NewRequest("POST", "/api/subscription/start", strings.NewReader(`{"email":"a@b.c"}`))
 	rec = httptest.NewRecorder()
 	s.requireSubscriptions(s.handleSubscriptionStart)(rec, req)
 	if rec.Code != 503 {
 		t.Fatalf("оформление подписки без провайдера: код %d, ожидался 503", rec.Code)
+	}
+}
+
+// Ценовое плечо с работающей подпиской: отдельного экрана «Ваш заказ» в шагах
+// нет — тариф выбирается на экране сравнения и сразу открывает форму оплаты.
+func TestFlowPriceArmDropsPaymentStep(t *testing.T) {
+	s := orderRefTestServer(t)
+	s.Config.YooKassaShopID, s.Config.YooKassaSecretKey = "1", "sk"
+	s.Config.StripeSecretKey, s.Config.StripePublishableKey, s.Config.StripeWebhookSecret = "sk", "pk", "wh"
+	if err := store.SetSetting(context.Background(), s.DB, store.SettingFlowArmsEnabled, ArmCom500750s); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	s.handlePublicFlow(rec, httptest.NewRequest("GET", "/api/public/flow?sid=price-arm", nil))
+	var flow struct {
+		Steps []string `json:"steps"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &flow); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !slices.Contains(flow.Steps, StepCompare) {
+		t.Fatalf("сравнение тарифов выпало: %v", flow.Steps)
+	}
+	if slices.Contains(flow.Steps, StepPayment) {
+		t.Fatalf("экран оплаты остался в шагах: %v", flow.Steps)
 	}
 }
 
