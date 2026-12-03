@@ -2577,7 +2577,9 @@ func (s *Server) handleAdminAnalytics(w http.ResponseWriter, r *http.Request) {
 		visitors        int
 		orders          int
 		purchases       int // только payment_status == paid
-		revenue         int // только payment_status == paid
+		revenue         int // только payment_status == paid (обе валюты вместе)
+		revenueRub      int // только RUB: рубли и доллары не складываются
+		revenueUsd      int // только USD
 		refunds         int // payment_status == refunded
 		refundedRevenue int // сумма возвращённых заказов
 	}
@@ -2598,7 +2600,7 @@ func (s *Server) handleAdminAnalytics(w http.ResponseWriter, r *http.Request) {
 	// Плечи A/B — второй разрез того же периода: рекламе нужен процент по плечам,
 	// не открывая Grafana. Визиты берутся из visits (конверсия считается от визита),
 	// заказы и деньги — из тех же orders, что и разрез по источникам.
-	type armBucket struct{ visits, orders, purchases, revenue int }
+	type armBucket struct{ visits, orders, purchases, revenue, revenueRub, revenueUsd int }
 	armStats := map[string]*armBucket{}
 	armFor := func(id string) *armBucket {
 		b := armStats[id]
@@ -2642,10 +2644,16 @@ func (s *Server) handleAdminAnalytics(w http.ResponseWriter, r *http.Request) {
 		// цена минус скидка плюс допники. Без допников две аналитики расходились бы
 		// ровно на их сумму, и «правильного» числа не было бы ни там, ни здесь.
 		amount := o.BasePrice - int(o.DiscountAmount.Int64) + s.extraRevenue(r.Context(), o)
+		currency := s.orderCurrency(o)
 		switch o.PaymentStatus {
 		case store.PaymentPaid:
 			b.purchases++
 			b.revenue += amount
+			if currency == CurrencyRUB {
+				b.revenueRub += amount
+			} else {
+				b.revenueUsd += amount
+			}
 		case store.PaymentRefunded:
 			b.refunds++
 			b.refundedRevenue += amount
@@ -2656,6 +2664,11 @@ func (s *Server) handleAdminAnalytics(w http.ResponseWriter, r *http.Request) {
 			if o.PaymentStatus == store.PaymentPaid {
 				ab.purchases++
 				ab.revenue += amount
+				if currency == CurrencyRUB {
+					ab.revenueRub += amount
+				} else {
+					ab.revenueUsd += amount
+				}
 			}
 		}
 
@@ -2672,6 +2685,7 @@ func (s *Server) handleAdminAnalytics(w http.ResponseWriter, r *http.Request) {
 				"createdAt":     o.CreatedAt.UTC().Format(time.RFC3339Nano),
 				"email":         nullStr(email),
 				"amount":        amount,
+				"currency":      currency,
 				"source":        source,
 				"campaign":      nullStr(campaign),
 				"details":       attr,
@@ -2704,6 +2718,7 @@ func (s *Server) handleAdminAnalytics(w http.ResponseWriter, r *http.Request) {
 		b := bucketFor(p.CreatedAt.UTC().Format("2006-01-02"), source)
 		b.purchases++
 		b.revenue += p.AmountRub()
+		b.revenueRub += p.AmountRub() // подписки ЮKassa всегда в рублях
 		purchases = append(purchases, map[string]any{
 			"kind":          "subscription",
 			"flow":          p.Flow,
@@ -2713,6 +2728,7 @@ func (s *Server) handleAdminAnalytics(w http.ResponseWriter, r *http.Request) {
 			"createdAt":     p.CreatedAt.UTC().Format(time.RFC3339Nano),
 			"email":         nullStr(p.Email),
 			"amount":        p.AmountRub(),
+			"currency":      CurrencyRUB,
 			"source":        source,
 			"campaign":      nullStr(campaign),
 			"details":       attr,
@@ -2735,6 +2751,8 @@ func (s *Server) handleAdminAnalytics(w http.ResponseWriter, r *http.Request) {
 			"orders":          b.orders,
 			"purchases":       b.purchases,
 			"revenue":         b.revenue,
+			"revenueRub":      b.revenueRub,
+			"revenueUsd":      b.revenueUsd,
 			"refunds":         b.refunds,
 			"refundedRevenue": b.refundedRevenue,
 		})
@@ -2775,11 +2793,13 @@ func (s *Server) handleAdminAnalytics(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		arms = append(arms, map[string]any{
-			"arm":       id,
-			"visits":    b.visits,
-			"orders":    b.orders,
-			"purchases": b.purchases,
-			"revenue":   b.revenue,
+			"arm":        id,
+			"visits":     b.visits,
+			"orders":     b.orders,
+			"purchases":  b.purchases,
+			"revenue":    b.revenue,
+			"revenueRub": b.revenueRub,
+			"revenueUsd": b.revenueUsd,
 		})
 	}
 

@@ -117,7 +117,10 @@ access token; test event code — только для отладки.
 
 ## 6. Админка и Grafana
 
-- `/admin/orders` и CSV отдают `currency` и `payment_provider` по каждому заказу.
+- `/api/admin/orders` и CSV отдают `currency` и `payment_provider` по каждому заказу.
+- `/api/admin/analytics`: `purchases[]` содержит `currency`, а `daily[]` и `arms[]` —
+  готовые `revenueRub` и `revenueUsd`. Поле `revenue` оставлено для обратной
+  совместимости и смешивает валюты — для денег его использовать нельзя.
 - Read-only доступ для ботов и отчётов: `ANALYST_ACCESS_TOKEN` в
   `Authorization: Bearer <token>` открывает только GET `/api/admin/analytics`,
   `/api/admin/orders` и `/api/admin/orders.csv`. Настройки, запись и
