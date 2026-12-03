@@ -2125,13 +2125,7 @@ func (s *Server) sendMetaConversion(c conversion) {
 			"event_id":      c.TxID,
 			"action_source": "website",
 			"user_data":     userData,
-			"custom_data": map[string]any{
-				"value":        c.Value,
-				"currency":     currency,
-				"content_ids":  []string{c.ItemID},
-				"content_type": "product",
-				"order_id":     c.TxID,
-			},
+			"custom_data":   metaPurchaseCustomData(c, currency),
 		}},
 	}
 	if code := strings.TrimSpace(s.Config.MetaTestEventCode); code != "" {
@@ -2156,6 +2150,27 @@ func (s *Server) sendMetaConversion(c conversion) {
 	if resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 500))
 		log.Printf("meta capi: status %d for %s: %s", resp.StatusCode, c.Label, body)
+	}
+}
+
+// metaPurchaseCustomData — выручка и товар в Purchase для Meta. Отдельная
+// функция, чтобы тест фиксировал состав: без value/currency Purchase не даёт
+// выручку, без content_ids не отличить подписку от разовой песни.
+func metaPurchaseCustomData(c conversion, currency string) map[string]any {
+	return map[string]any{
+		"value":        c.Value,
+		"currency":     currency,
+		"content_ids":  []string{c.ItemID},
+		"content_name": c.ItemName,
+		"content_type": "product",
+		// contents — новый формат Meta: по нему в отчётах видно и товар
+		// (song/subscription), и его цену.
+		"contents": []map[string]any{{
+			"id":         c.ItemID,
+			"quantity":   1,
+			"item_price": c.Value,
+		}},
+		"order_id": c.TxID,
 	}
 }
 

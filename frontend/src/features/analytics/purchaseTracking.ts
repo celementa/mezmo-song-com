@@ -13,6 +13,10 @@ export type PurchaseTrackingOrderStatus = {
   isTest?: boolean
   paymentAmount?: number | null
   currency?: 'RUB' | 'USD'
+  /** Что оплачено: разовая песня или первый месяц подписки. */
+  paymentPlan?: 'onetime' | 'subscription' | null
+  /** Песня вошла в активную подписку — отдельного платежа за заказ не было. */
+  subscribed?: boolean
   pixelConfirmScript?: string | null
   tiktokPixelConfirmScript?: string | null
 }
@@ -45,6 +49,10 @@ export async function fireOrderPurchaseTracking(
   if (orderStatus.paymentStatus === 'pending') return false
   // Уже отбито (этой или другой страницей/устройством) — не идём даже за заявкой.
   if (orderStatus.purchaseTrackedAt) return false
+  // Заказ, оплаченный подпиской, серверный CAPI уже отбил по id платежа
+  // подписки (товар subscription). Браузерное событие получило бы id заказа и
+  // товар song — это была бы вторая, другая покупка в отчётах Meta.
+  if (orderStatus.subscribed || orderStatus.paymentPlan === 'subscription') return false
 
   const orderId = orderStatus.id
   // Сырой id заказа — общий ключ покупки для браузерных и серверных событий.
@@ -56,11 +64,10 @@ export async function fireOrderPurchaseTracking(
   // Read Meta cookies client-side and forward them explicitly so the server
   // always has fbp/fbc even if cookie headers are stripped by a proxy.
   //
-  // Внимание: `fbp`/`fbc` тело запроса содержит, но сервер их НЕ читает —
-  // handleMarkPurchaseTracked только вызывает store.MarkPurchaseTracked.
-  // Серверных отправок в Meta CAPI и TikTok Events API в проекте нет вообще
-  // (проверено по коду и истории git 2026-08-10). Поля оставлены на случай,
-  // если CAPI когда-нибудь появится, — тогда менять фронт не придётся.
+  // fbp/fbc тело запроса содержит, но сервер их не читает:
+  // handleMarkPurchaseTracked только фиксирует заявку. Серверный Purchase для
+  // Meta уходит из sendMetaConversion по вебхуку с event_id = id заказа;
+  // fbp/fbc там пока не используются. Поля оставлены на будущее.
   const cookies = document.cookie.split(';').reduce<Record<string, string>>((acc, c) => {
     const [k, ...v] = c.split('=')
     if (k) acc[k.trim()] = v.join('=').trim()
@@ -92,8 +99,10 @@ export async function fireOrderPurchaseTracking(
   // Валюта заказа, а не сайта: $19 из Stripe нельзя записать как 19 ₽, и
   // наоборот. Сервер уже отдаёт сумму в этой же валюте.
   const currency = orderStatus.currency === 'RUB' ? 'RUB' : 'USD'
-  const productId = 'song_standard'
-  const productName = 'Персональная песня — Стандарт'
+  // id товара — тот же, что у серверного CAPI (sendMetaConversion): иначе
+  // Meta видит одну и ту же покупку как два разных продукта.
+  const productId = 'song'
+  const productName = 'Персональная песня'
   let customerType: 'new' | 'returning' = 'new'
   try {
     customerType = localStorage.getItem('purchase_made') === '1' ? 'returning' : 'new'

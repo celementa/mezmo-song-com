@@ -25,6 +25,10 @@ type Config struct {
 	AdsPass string
 	// AdsAccessToken opens /admin/ads by link, without typing credentials.
 	AdsAccessToken string
+	// AnalystAccessToken — read-only Bearer-токен для /api/admin/analytics и
+	// /api/admin/orders: боты и отчёты не получают доступ к настройкам, записи
+	// и рекламной воронке.
+	AnalystAccessToken string
 
 	OpenRouterAPIKey string
 	OpenRouterModel  string
@@ -141,6 +145,7 @@ func Load() Config {
 		AdsUser:                    os.Getenv("ADS_USER"),
 		AdsPass:                    os.Getenv("ADS_PASS"),
 		AdsAccessToken:             os.Getenv("ADS_ACCESS_TOKEN"),
+		AnalystAccessToken:         os.Getenv("ANALYST_ACCESS_TOKEN"),
 		OpenRouterAPIKey:           os.Getenv("OPENROUTER_API_KEY"),
 		OpenRouterModel:            getenv("OPENROUTER_MODEL", "openai/gpt-4o"),
 		OpenRouterProxy:            os.Getenv("OPENROUTER_PROXY"),

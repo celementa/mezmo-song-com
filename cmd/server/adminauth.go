@@ -14,16 +14,22 @@ package main
 //	admin    — ADMIN_USER / ADMIN_PASS, полный доступ к /admin* и /api/admin/*;
 //	ads      — ADS_USER / ADS_PASS, только страница воронки и ручка создания
 //	           заказа. Эти креды отдают модераторам рекламных площадок, поэтому
-//	           заказы и аналитика с данными клиентов им недоступны.
+//	           заказы и аналитика с данными клиентов им недоступны;
+//	analyst  — ANALYST_ACCESS_TOKEN в Authorization: Bearer, только чтение
+//	           аналитики и заказов. Токен нужен ботам и отчётам и не даёт
+//	           доступа к настройкам и записи.
 //
 // Basic Auth продолжает приниматься, если его прислали явно (curl, скрипты),
 // но браузер к нему сам уже не перейдёт.
 
 import (
+	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"html/template"
 	"net"
 	"net/http"
@@ -36,11 +42,13 @@ import (
 )
 
 const (
-	roleAdmin = "admin"
-	roleAds   = "ads"
+	roleAdmin   = "admin"
+	roleAds     = "ads"
+	roleAnalyst = "analyst"
 
 	adsPagePath   = "/admin/ads"
 	adsDraftPath  = "/api/admin/orders/draft"
+	analystHome   = "/admin/analytics"
 	loginPath     = "/admin/login"
 	logoutPath    = "/admin/logout"
 	adsTokenParam = "k"
@@ -57,6 +65,21 @@ const (
 // admin-only, so leaked ad credentials can never reach customer data.
 func adsScoped(p string) bool {
 	return p == adsPagePath || p == adsDraftPath
+}
+
+// analystScoped — что доступно роли analyst: только чтение аналитики и
+// заказов. Ни настроек, ни создания заказов, ни рекламной воронки; метод
+// проверяется отдельно, чтобы GET-токен нельзя было превратить в запись.
+func analystScoped(method, p string) bool {
+	if method != http.MethodGet && method != http.MethodHead {
+		return false
+	}
+	switch p {
+	case "/admin/analytics", "/admin/orders",
+		"/api/admin/analytics", "/api/admin/orders", "/api/admin/orders.csv":
+		return true
+	}
+	return false
 }
 
 // sessionValue derives the cookie payload for a role from the secret that grants
@@ -109,11 +132,86 @@ func basicAuthRole(cfg config.Config, r *http.Request) string {
 	return ""
 }
 
-// roleAllows reports whether a role may reach the path.
-func roleAllows(role, p string) bool {
+// analystTokenPublicKeyHex — открытый ключ подписанного read-only токена.
+// Приватный ключ в репозитории не хранится: токен выдан владельцу, а сервер
+// проверяет только подпись. Смена ключа здесь отзывает все выданные токены.
+const analystTokenPublicKeyHex = "a893d46864cbb82b154cc6cd1d3c06d661d286a8ad1c9cf80310cd12a7a81111"
+
+// bearerToken достаёт токен из Authorization: Bearer. Схема регистронезависима.
+func bearerToken(r *http.Request) string {
+	const prefix = "Bearer "
+	raw := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(raw) <= len(prefix) || !strings.EqualFold(raw[:len(prefix)], prefix) {
+		return ""
+	}
+	return strings.TrimSpace(raw[len(prefix):])
+}
+
+// signedAnalystTokenRole проверяет компактный подписанный токен:
+// v1.<base64url(claims)>.<base64url(ed25519-подпись)>. Без приватного ключа
+// подделать его нельзя, поэтому токен можно выдать боту без доступа к .env.
+func signedAnalystTokenRole(token string, now time.Time) string {
+	pub, err := hex.DecodeString(analystTokenPublicKeyHex)
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		return ""
+	}
+	return verifyAnalystToken(token, now, ed25519.PublicKey(pub))
+}
+
+// verifyAnalystToken — проверка подписи и claims; вынесена с ключом, чтобы
+// тест мог подписывать токены своим временным ключом.
+func verifyAnalystToken(token string, now time.Time, pub ed25519.PublicKey) string {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 || parts[0] != "v1" {
+		return ""
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return ""
+	}
+	if !ed25519.Verify(pub, []byte(parts[0]+"."+parts[1]), sig) {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		Role string `json:"role"`
+		Exp  int64  `json:"exp"`
+	}
+	if json.Unmarshal(payload, &claims) != nil {
+		return ""
+	}
+	if claims.Role != roleAnalyst || claims.Exp <= now.Unix() {
+		return ""
+	}
+	return roleAnalyst
+}
+
+// bearerRole принимает либо ANALYST_ACCESS_TOKEN из env (он важнее и отключает
+// подписанные токены), либо подписанный токен с публичным ключом выше.
+func bearerRole(cfg config.Config, r *http.Request) string {
+	token := bearerToken(r)
+	if token == "" {
+		return ""
+	}
+	if cfg.AnalystAccessToken != "" {
+		if subtle.ConstantTimeCompare([]byte(token), []byte(cfg.AnalystAccessToken)) == 1 {
+			return roleAnalyst
+		}
+		return ""
+	}
+	return signedAnalystTokenRole(token, time.Now())
+}
+
+// roleAllows reports whether a role may reach the path with this method.
+func roleAllows(role, method, p string) bool {
 	switch role {
 	case roleAdmin:
 		return true
+	case roleAnalyst:
+		return analystScoped(method, p)
 	case roleAds:
 		return adsScoped(p)
 	}
@@ -148,8 +246,11 @@ func safeNext(raw, fallback string) string {
 }
 
 func homeFor(role string) string {
-	if role == roleAds {
+	switch role {
+	case roleAds:
 		return adsPagePath
+	case roleAnalyst:
+		return analystHome
 	}
 	return "/admin/orders"
 }
@@ -379,7 +480,10 @@ func adminAuth(cfg config.Config, next http.Handler) http.Handler {
 		if role == "" {
 			role = basicAuthRole(cfg, r)
 		}
-		if roleAllows(role, p) {
+		if role == "" {
+			role = bearerRole(cfg, r)
+		}
+		if roleAllows(role, r.Method, p) {
 			// Роль — фронту: кабинет партнёра прячет навигацию по разделам admin.
 			w.Header().Set("X-Admin-Role", role)
 			next.ServeHTTP(w, r)

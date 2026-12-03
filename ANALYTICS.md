@@ -80,6 +80,16 @@ VK Ads не имеет поля валюты и трактует выручку 
 события по этому ключу. Само поле тег не читает — в настройках тега Event ID
 должна стоять переменная dataLayer `event_id`.
 
+В GTM у тега Meta — Purchase должны быть выключены «Enable Meta Conversions
+API» (иначе GTM шлёт второй серверный Purchase помимо `sendMetaConversion`) и
+заполнен Event ID. Без этого одна продажа даёт три события: браузер, GTM-CAPI и
+Go-CAPI.
+
+Заказ, оплаченный подпиской, браузерный Purchase не отбивает: сервер уже
+отправил Purchase по id платежа подписки с товаром `subscription`. Иначе один
+заказ дал бы две разные покупки — `song` по id заказа и `subscription` по id
+платежа. id товара в браузерном событии — `song`, как в CAPI.
+
 `Lead` («оформление началось») отбивается из обеих воронок: `/config` — при
 создании заказа на шаге email, `/create` — при `flow/v1/draft` и `flow/v2/start`.
 `reach_style_step` пока шлёт только `/config`.
@@ -108,6 +118,14 @@ access token; test event code — только для отладки.
 ## 6. Админка и Grafana
 
 - `/admin/orders` и CSV отдают `currency` и `payment_provider` по каждому заказу.
+- Read-only доступ для ботов и отчётов: `ANALYST_ACCESS_TOKEN` в
+  `Authorization: Bearer <token>` открывает только GET `/api/admin/analytics`,
+  `/api/admin/orders` и `/api/admin/orders.csv`. Настройки, запись и
+  `/admin/ads` этим токеном недоступны; отзывается сменой env.
+  Если env пуст, принимается подписанный Ed25519-токен: публичный ключ —
+  `analystTokenPublicKeyHex` в `cmd/server/adminauth.go`, приватный ключ в
+  репозитории не хранится. Смена ключа отзывает все выданные токены; заданный
+  `ANALYST_ACCESS_TOKEN` тоже отключает подписанные.
 - В Grafana суммы нужно группировать по `orders.currency`: рубли и доллары не
   складываются. Панели выручки без разбивки по валюте считаются некорректными.
 - `orders.payment_branch` (`ru`/`intl`) — разрез воронки по выбранному способу
