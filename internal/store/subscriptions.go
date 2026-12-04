@@ -445,6 +445,7 @@ type SubscriptionPayment struct {
 	SubscriptionID string
 	AmountValue    string // как отдала ЮKassa, "750.00"; у Stripe — "25.00" в валюте подписки
 	Currency       string // валюта подписки: RUB | USD
+	Provider       string // yookassa | stripe; у старых подписок пусто — yookassa
 	Flow           string // subscription_first / subscription_rebill
 	CreatedAt      time.Time
 	Email          string
@@ -488,7 +489,8 @@ func PaidSubscriptionIDs(ctx context.Context, db *sql.DB) (map[string]bool, erro
 func ListSubscriptionPaymentsSince(ctx context.Context, db *sql.DB, since string) ([]SubscriptionPayment, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT p.yoo_payment_id, p.subscription_id, p.amount_value, p.flow, p.created_at,
-		       s.email, s.status, s.attribution, s.ga_client_id, s.ym_client_id, COALESCE(NULLIF(s.currency, ''), 'RUB')
+		       s.email, s.status, s.attribution, s.ga_client_id, s.ym_client_id, COALESCE(NULLIF(s.currency, ''), 'RUB'),
+		       COALESCE(NULLIF(s.provider, ''), 'yookassa')
 		FROM subscription_payments p
 		JOIN subscriptions s ON s.id = p.subscription_id
 		WHERE p.created_at >= ? AND p.yoo_payment_id NOT LIKE 'mock-%'
@@ -502,11 +504,50 @@ func ListSubscriptionPaymentsSince(ctx context.Context, db *sql.DB, since string
 		var p SubscriptionPayment
 		var created string
 		if err := rows.Scan(&p.PaymentID, &p.SubscriptionID, &p.AmountValue, &p.Flow, &created,
-			&p.Email, &p.SubStatus, &p.Attribution, &p.GAClientID, &p.YMClientID, &p.Currency); err != nil {
+			&p.Email, &p.SubStatus, &p.Attribution, &p.GAClientID, &p.YMClientID, &p.Currency, &p.Provider); err != nil {
 			return nil, err
 		}
 		p.CreatedAt, _ = time.Parse(time.RFC3339, created)
 		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// SubscriptionActivity — подписка, оформленная или отменённая за период: строка
+// для разреза по платёжным системам в /admin/analytics.
+type SubscriptionActivity struct {
+	Provider  string // yookassa | stripe
+	Email     string
+	Status    string
+	CreatedAt string // RFC3339
+	// CanceledInPeriod — подписка отменена и последнее изменение попало в период.
+	// Отдельной даты отмены в схеме нет, поэтому берётся updated_at: после
+	// отмены строку почти ничего не трогает, кроме редкого invoice.paid Stripe.
+	CanceledInPeriod bool
+}
+
+// ListSubscriptionActivitySince — подписки, созданные с указанного дня, и
+// отменённые с него же (по updated_at). Provider у pending-подписок ещё не
+// записан (Stripe ставит его при активации), поэтому у них он yookassa по
+// умолчанию — разрез учитывает только оформленные, не pending.
+func ListSubscriptionActivitySince(ctx context.Context, db *sql.DB, since string) ([]SubscriptionActivity, error) {
+	rows, err := db.QueryContext(ctx, `
+		SELECT COALESCE(NULLIF(provider, ''), 'yookassa'), email, status, created_at,
+		       status = ? AND updated_at >= ?
+		FROM subscriptions
+		WHERE created_at >= ? OR (status = ? AND updated_at >= ?)`,
+		SubCanceled, since, since, SubCanceled, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SubscriptionActivity
+	for rows.Next() {
+		var a SubscriptionActivity
+		if err := rows.Scan(&a.Provider, &a.Email, &a.Status, &a.CreatedAt, &a.CanceledInPeriod); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
 	}
 	return out, rows.Err()
 }

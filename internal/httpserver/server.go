@@ -2620,6 +2620,22 @@ func (s *Server) handleAdminAnalytics(w http.ResponseWriter, r *http.Request) {
 		armFor(av.Arm).visits += av.Visitors
 	}
 
+	// Разрез по платёжным системам: сколько счетов выставлено, сколько оплачено,
+	// возвращено, сколько подписок оформлено и отменено. Деньги — по валютам:
+	// ЮKassa в рублях, Stripe в долларах, UnitPay бывает в обеих.
+	providers := map[string]*providerBucket{}
+	providerFor := func(name string) *providerBucket {
+		if name == "" {
+			name = providerUnknown
+		}
+		b := providers[name]
+		if b == nil {
+			b = &providerBucket{revenue: map[string]int{}, refunded: map[string]int{}}
+			providers[name] = b
+		}
+		return b
+	}
+
 	selfHost := s.selfHost()
 	purchases := make([]map[string]any, 0, 16)
 	for _, o := range orders {
@@ -2658,6 +2674,7 @@ func (s *Server) handleAdminAnalytics(w http.ResponseWriter, r *http.Request) {
 			b.refunds++
 			b.refundedRevenue += amount
 		}
+		s.countOrderByProvider(providerFor(strings.TrimSpace(o.PaymentProvider.String)), o, amount, currency)
 		if arm := strings.TrimSpace(o.FlowVariant.String); arm != "" {
 			ab := armFor(arm)
 			ab.orders++
@@ -2715,10 +2732,19 @@ func (s *Server) handleAdminAnalytics(w http.ResponseWriter, r *http.Request) {
 		if len(attr) == 0 {
 			source = sourceUnknown
 		}
+		pb := providerFor(p.Provider)
+		pb.subPayments++
+		pb.revenue[p.Currency] += p.AmountRub()
+
 		b := bucketFor(p.CreatedAt.UTC().Format("2006-01-02"), source)
 		b.purchases++
 		b.revenue += p.AmountRub()
-		b.revenueRub += p.AmountRub() // подписки ЮKassa всегда в рублях
+		// Подписки Stripe — в долларах: в рублёвую выручку их писать нельзя.
+		if p.Currency == CurrencyUSD {
+			b.revenueUsd += p.AmountRub()
+		} else {
+			b.revenueRub += p.AmountRub()
+		}
 		purchases = append(purchases, map[string]any{
 			"kind":          "subscription",
 			"flow":          p.Flow,
@@ -2728,7 +2754,7 @@ func (s *Server) handleAdminAnalytics(w http.ResponseWriter, r *http.Request) {
 			"createdAt":     p.CreatedAt.UTC().Format(time.RFC3339Nano),
 			"email":         nullStr(p.Email),
 			"amount":        p.AmountRub(),
-			"currency":      CurrencyRUB,
+			"currency":      p.Currency,
 			"source":        source,
 			"campaign":      nullStr(campaign),
 			"details":       attr,
@@ -2803,9 +2829,30 @@ func (s *Server) handleAdminAnalytics(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	subActivity, err := store.ListSubscriptionActivitySince(r.Context(), s.DB, sinceDay)
+	if err != nil {
+		log.Printf("subscription activity for analytics: %v", err)
+		writeJSON(w, 500, map[string]string{"error": "db"})
+		return
+	}
+	for _, a := range subActivity {
+		// Тестовые адреса из allowlist — не продажи, как и в блоке «Подписки».
+		if store.IsSubscriptionTestEmail(r.Context(), s.DB, a.Email) {
+			continue
+		}
+		pb := providerFor(a.Provider)
+		if a.CreatedAt >= sinceDay && a.Status != store.SubPending {
+			pb.subscriptions++
+		}
+		if a.CanceledInPeriod {
+			pb.subCancels++
+		}
+	}
+
 	writeJSON(w, 200, map[string]any{
 		"days":            days,
 		"since":           sinceDay,
+		"providers":       providerRows(providers),
 		"arms":            arms,
 		"purchases":       purchases,
 		"daily":           daily,
@@ -2813,6 +2860,79 @@ func (s *Server) handleAdminAnalytics(w http.ResponseWriter, r *http.Request) {
 		"refundedRevenue": totalRefundedRevenue,
 		"subscriptions":   s.subscriptionAnalytics(r.Context(), selfHost),
 	})
+}
+
+// providerUnknown — заказы без payment_provider: созданы до появления колонки
+// или оплачены без счёта (mock без ключей провайдеров, ручная отметка).
+const providerUnknown = "не указан"
+
+// providerBucket — строка разреза по платёжной системе за период.
+type providerBucket struct {
+	started       int            // заказы, по которым выставлен счёт
+	paid          int            // оплачены, включая потом возвращённые
+	refunds       int            // заказы с полным или частичным возвратом
+	subscriptions int            // подписки, оформленные за период (не pending)
+	subPayments   int            // платежи подписок: первые и продления
+	subCancels    int            // подписки, отменённые за период
+	revenue       map[string]int // валюта → оплаченные заказы + платежи подписок
+	refunded      map[string]int // валюта → возвращено
+}
+
+// countOrderByProvider учитывает заказ в строке его платёжной системы.
+// Возвращённый заказ остаётся в «оплатили»: деньги приходили, иначе конверсия
+// провайдера занижалась бы на каждый возврат. Выручка — как в остальных
+// разрезах: только paid, частичный возврат вычитается отдельной колонкой.
+func (s *Server) countOrderByProvider(pb *providerBucket, o store.Order, amount int, currency string) {
+	if strings.TrimSpace(o.PaymentProvider.String) != "" {
+		pb.started++
+	}
+	if o.PaymentStatus != store.PaymentPaid && o.PaymentStatus != store.PaymentRefunded {
+		return
+	}
+	pb.paid++
+	if o.PaymentStatus == store.PaymentPaid {
+		pb.revenue[currency] += amount
+	}
+	if o.PaymentStatus == store.PaymentRefunded || o.RefundedKopecks > 0 {
+		pb.refunds++
+		refunded := amount
+		if o.RefundedKopecks > 0 {
+			refunded = int(o.RefundedKopecks / 100)
+		}
+		pb.refunded[currency] += refunded
+	}
+}
+
+// providerRows — строки разреза в фиксированном порядке: три известные системы
+// показываются всегда (ноль тоже ответ), остальные — только если есть данные.
+func providerRows(providers map[string]*providerBucket) []map[string]any {
+	order := []string{ProviderYooKassa, ProviderStripe, ProviderUnitPay}
+	var rest []string
+	for name := range providers {
+		if !slices.Contains(order, name) {
+			rest = append(rest, name)
+		}
+	}
+	sort.Strings(rest)
+	rows := make([]map[string]any, 0, len(order)+len(rest))
+	for _, name := range append(order, rest...) {
+		b := providers[name]
+		if b == nil {
+			b = &providerBucket{revenue: map[string]int{}, refunded: map[string]int{}}
+		}
+		rows = append(rows, map[string]any{
+			"provider":      name,
+			"started":       b.started,
+			"paid":          b.paid,
+			"refunds":       b.refunds,
+			"subscriptions": b.subscriptions,
+			"subPayments":   b.subPayments,
+			"subCancels":    b.subCancels,
+			"revenue":       b.revenue,
+			"refunded":      b.refunded,
+		})
+	}
+	return rows
 }
 
 // subscriptionAnalytics — блок подписок для /admin/analytics: сколько подписок,

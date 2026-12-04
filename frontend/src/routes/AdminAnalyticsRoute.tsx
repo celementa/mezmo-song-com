@@ -68,9 +68,26 @@ type ArmRow = {
   revenue: number
 }
 
+/** Строка разреза по платёжной системе за период. Деньги — по валютам:
+ * ЮKassa в рублях, Stripe в долларах, складывать их нельзя. */
+type ProviderRow = {
+  provider: string
+  /** Заказы, по которым выставлен счёт. */
+  started: number
+  /** Оплачены, включая потом возвращённые. */
+  paid: number
+  refunds: number
+  subscriptions: number
+  subPayments: number
+  subCancels: number
+  revenue: Record<string, number>
+  refunded: Record<string, number>
+}
+
 type Analytics = {
   days: number
   since: string
+  providers?: ProviderRow[]
   arms?: ArmRow[]
   purchases: Purchase[]
   daily: DailyRow[]
@@ -110,6 +127,25 @@ const ARM_LABEL: Record<string, string> = {
   'variant3-500-750s': 'variant3-500-750s · подписка $15 / разовая $19, разовая по умолчанию',
   'variant4-990': 'variant4-990 · оплата в начале · $25',
   'variant4-500-750s': 'variant4-500-750s · оплата в начале · разовая $19 / подписка $15',
+}
+
+const PROVIDER_LABEL: Record<string, string> = {
+  yookassa: 'ЮKassa',
+  stripe: 'Stripe',
+  unitpay: 'UnitPay',
+}
+
+const CURRENCY_SIGN: Record<string, string> = { RUB: '₽', USD: '$' }
+
+/** Суммы по валютам через « · »: «12 990 ₽ · $45». */
+function fmtMoney(byCurrency: Record<string, number>): string {
+  const parts = Object.entries(byCurrency)
+    .filter(([, v]) => v)
+    .map(([cur, v]) => {
+      const n = v.toLocaleString('ru-RU')
+      return cur === 'USD' ? `$${n}` : `${n} ${CURRENCY_SIGN[cur] ?? cur}`
+    })
+  return parts.length ? parts.join(' · ') : '—'
 }
 
 function fmtCr(purchases: number, visitors: number): string {
@@ -283,6 +319,46 @@ export function AdminAnalyticsRoute() {
                   </td>
                 </tr>
               )}
+            </tbody>
+          </table>
+        </div>
+
+        <h2 className="mb-2 text-lg font-semibold text-gray-900">Платёжные системы за период</h2>
+        <p className="mb-2 text-xs text-gray-500">
+          «Начали оплату» — заказы, по которым выставлен счёт; «Оплатили» включает потом возвращённые. Подписки
+          считаются оформленными без тестовых адресов, отмены — по дате последнего изменения подписки.
+        </p>
+        <div className="mb-8 overflow-x-auto rounded-xl border border-gray-200 bg-white shadow-sm">
+          <table className="min-w-full divide-y divide-gray-200 text-sm">
+            <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
+              <tr>
+                <th className="px-3 py-3 font-medium">Система</th>
+                <th className="px-3 py-3 font-medium">Начали оплату</th>
+                <th className="px-3 py-3 font-medium">Оплатили</th>
+                <th className="px-3 py-3 font-medium">Конверсия</th>
+                <th className="px-3 py-3 font-medium">Выручка</th>
+                <th className="px-3 py-3 font-medium">Возвраты</th>
+                <th className="px-3 py-3 font-medium">Подписок оформлено</th>
+                <th className="px-3 py-3 font-medium">Платежей подписок</th>
+                <th className="px-3 py-3 font-medium">Отмен подписок</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {(data?.providers ?? []).map((p) => (
+                <tr key={p.provider} className="hover:bg-gray-50">
+                  <td className="px-3 py-3 font-medium text-gray-800">{PROVIDER_LABEL[p.provider] ?? p.provider}</td>
+                  <td className="px-3 py-3 text-gray-600">{p.started || '—'}</td>
+                  <td className="px-3 py-3 font-medium text-gray-900">{p.paid || '—'}</td>
+                  <td className="px-3 py-3 text-gray-600">{fmtCr(p.paid, p.started)}</td>
+                  <td className="whitespace-nowrap px-3 py-3 text-gray-800">{fmtMoney(p.revenue)}</td>
+                  <td className="whitespace-nowrap px-3 py-3 text-red-600">
+                    {p.refunds ? `${p.refunds} / ${fmtMoney(p.refunded)}` : '—'}
+                  </td>
+                  <td className="px-3 py-3 text-gray-600">{p.subscriptions || '—'}</td>
+                  <td className="px-3 py-3 text-gray-600">{p.subPayments || '—'}</td>
+                  <td className="px-3 py-3 text-gray-600">{p.subCancels || '—'}</td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>

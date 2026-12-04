@@ -297,3 +297,83 @@ func TestAdminAnalyticsRefundNotCountedAsRevenue(t *testing.T) {
 		t.Fatalf("purchases[] does not contain refunded order: %+v", resp.Purchases)
 	}
 }
+
+// Разрез по платёжным системам: счёт выставлен → started, возврат остаётся в
+// paid и не входит в выручку, платёж и отмена Stripe-подписки — в строке stripe.
+func TestAdminAnalyticsProviders(t *testing.T) {
+	s, db := testServer(t)
+	ctx := context.Background()
+	seedOrderAt(t, db, "ord_yoo_paid", store.PaymentPaid, time.Now())
+	seedOrderAt(t, db, "ord_yoo_refund", store.PaymentRefunded, time.Now())
+	seedOrderAt(t, db, "ord_yoo_open", store.PaymentPending, time.Now())
+	seedOrderAt(t, db, "ord_stripe_open", store.PaymentPending, time.Now())
+	for id, p := range map[string]string{
+		"ord_yoo_paid": ProviderYooKassa, "ord_yoo_refund": ProviderYooKassa,
+		"ord_yoo_open": ProviderYooKassa, "ord_stripe_open": ProviderStripe,
+	} {
+		if err := store.SetPaymentProvider(ctx, db, id, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sub, err := store.UpsertPendingSubscription(ctx, db, "sub@b.ru", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ActivateStripeSubscription(ctx, db, sub.ID, "sub_1", "cus_1", "USD", 15, time.Now().Add(24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordStripeSubscriptionPayment(ctx, db, sub.ID, "in_1", "15.00"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := store.CancelSubscription(ctx, db, sub.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	s.handleAdminAnalytics(rec, httptest.NewRequest("GET", "/api/admin/analytics?days=7", nil))
+	if rec.Code != 200 {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	var resp struct {
+		Daily []struct {
+			RevenueUsd int `json:"revenueUsd"`
+		} `json:"daily"`
+		Providers []struct {
+			Provider      string         `json:"provider"`
+			Started       int            `json:"started"`
+			Paid          int            `json:"paid"`
+			Refunds       int            `json:"refunds"`
+			Subscriptions int            `json:"subscriptions"`
+			SubPayments   int            `json:"subPayments"`
+			SubCancels    int            `json:"subCancels"`
+			Revenue       map[string]int `json:"revenue"`
+			Refunded      map[string]int `json:"refunded"`
+		} `json:"providers"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for i, p := range resp.Providers {
+		got[p.Provider] = i
+	}
+	if len(resp.Providers) != 3 {
+		t.Fatalf("providers = %+v, want yookassa/stripe/unitpay", resp.Providers)
+	}
+	yoo := resp.Providers[got[ProviderYooKassa]]
+	cur := s.siteCurrency()
+	if yoo.Started != 3 || yoo.Paid != 2 || yoo.Refunds != 1 || yoo.Revenue[cur] != 990 || yoo.Refunded[cur] != 990 {
+		t.Fatalf("yookassa = %+v", yoo)
+	}
+	st := resp.Providers[got[ProviderStripe]]
+	usd := 0
+	for _, d := range resp.Daily {
+		usd += d.RevenueUsd
+	}
+	if usd != 15 {
+		t.Fatalf("daily revenueUsd = %d, want 15: платёж Stripe-подписки в долларах", usd)
+	}
+	if st.Started != 1 || st.Paid != 0 || st.Subscriptions != 1 || st.SubPayments != 1 || st.SubCancels != 1 || st.Revenue["USD"] != 15 {
+		t.Fatalf("stripe = %+v", st)
+	}
+}
