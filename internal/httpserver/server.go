@@ -2908,8 +2908,11 @@ func (s *Server) countOrderByProvider(pb *providerBucket, o store.Order, amount 
 func providerRows(providers map[string]*providerBucket) []map[string]any {
 	order := []string{ProviderYooKassa, ProviderStripe, ProviderUnitPay}
 	var rest []string
-	for name := range providers {
-		if !slices.Contains(order, name) {
+	for name, b := range providers {
+		// Заказ без счёта тоже заводит строку «не указан», но ему в ней нечего
+		// показать: пустую строку не выводим.
+		empty := b.paid+b.subscriptions+b.subPayments+b.subCancels == 0
+		if !slices.Contains(order, name) && !empty {
 			rest = append(rest, name)
 		}
 	}
