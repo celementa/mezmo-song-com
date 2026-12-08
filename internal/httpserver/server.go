@@ -47,6 +47,9 @@ func (s *Server) Register(mux *http.ServeMux) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
+	// Подробный health для статус-монитора: только с bearer-токеном.
+	mux.HandleFunc("GET /api/health", s.handleStatusHealth)
+	mux.HandleFunc("GET /api/health/integrations", s.handleStatusIntegrations)
 
 	mux.HandleFunc("GET /api/public/settings", s.handlePublicSettings)
 	mux.HandleFunc("POST /api/public/track", s.handleTrack)

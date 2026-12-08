@@ -56,3 +56,27 @@ npx eslint <файлы>   # запускать из frontend/ и только п
 - Карта подписки привязана только через `subscriptions.yoo_payment_method_id`; ручки
   «отвязать карту, оставив подписку» нет — отвязка происходит при отмене.
 - Коммиты и пуш — только по просьбе пользователя. `.orchestrator/` в `.gitignore`.
+
+## Статус-монитор WebBuddies
+
+- `GET /api/health` (bearer `STATUS_TOKEN`) — компоненты `db`, `disk`, `email`,
+  `generation`, `analytics`, `payments`, `orders`. Зависшие paid-заказы без аудио и
+  без `server_tracked_at` красят соответствующий компонент; публичный `/health`
+  остаётся лёгким и отдаёт `X-Build` для CI.
+- `GET /api/health/integrations` (тот же токен) — небиллинговые проверки:
+  OpenRouter `/api/v1/key`, Kie `/api/v1/chat/credit`, ЮKassa `/v3/me`,
+  Stripe `/v1/balance`, TCP до UnitPay, TCP до SMTP. Генерация и платежи не
+  создаются; незаполненные ключи отдаются как `configured:false` (нейтрально).
+- `STATUS_TOKEN` — в `/opt/mezmo-com/.env`; то же значение, что
+  `MEZMO_STATUS_TOKEN` в webbuddies. В GitHub Secrets Mezmo —
+  `STATUS_INGEST_TOKEN` для ночного canary.
+- Бесплатный E2E: `scripts/e2e-stand.sh` поднимает `scripts/stand-stubs.mjs`
+  (ЮKassa/Kie/OpenRouter), настоящий Go-сервер и SQLite. Полный путь:
+  draft → ветка оплаты → платёж-заглушка → webhook → генерация → скачивание
+  сэмпла → треки в заказе → `server_tracked_at`. `scripts/e2e-flow.mjs` публикует
+  прогон в `POST /api/status/runs` (если задан ingest URL/токен).
+- Ночной прогон — `.github/workflows/status-canary.yml` (04:00 МСК):
+  `go test` + `scripts/e2e-stand.sh`; результат виден на
+  `https://webbuddies.ru/status/mezmo-song-com`.
+- SMTP на стенде выключен по умолчанию (`E2E_SMTP=1` — mailpit на :1025);
+  выключенная почта не красит E2E: проверяется health/журнал.

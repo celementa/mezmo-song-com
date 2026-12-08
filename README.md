@@ -22,6 +22,20 @@ go test ./internal/...
 go run ./cmd/server   # бэкенд; без UNITPAY_* заказы создаются сразу оплаченными (mock)
 ```
 
+## Тестирование и статус
+
+- `scripts/e2e-stand.sh` — бесплатный сквозной прогон: заглушки ЮKassa/Kie/
+  OpenRouter, настоящий Go-сервер и SQLite, без реальных денег и токенов
+  генерации. Проверяет draft → оплату → webhook → генерацию → доставку треков →
+  серверную аналитику; логи в `data/e2e/`.
+- `scripts/e2e-flow.mjs` — сам сценарий; умеет публиковать результат в
+  `POST /api/status/runs` статус-хаба WebBuddies (`STATUS_INGEST_URL`,
+  `STATUS_INGEST_TOKEN`).
+- `GET /api/health` и `GET /api/health/integrations` (bearer `STATUS_TOKEN`) —
+  подробный health для монитора: БД, диск, почта, генерация, аналитика, платежи
+  и небиллинговые проверки провайдеров. Публичный `/health` не менялся.
+- Ночной прогон — `.github/workflows/status-canary.yml` (04:00 МСК).
+
 ## Воронки и плечи
 
 | Плечо (`?arm=`) | Воронка | Цена |

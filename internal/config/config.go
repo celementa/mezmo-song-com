@@ -29,6 +29,9 @@ type Config struct {
 	// /api/admin/orders: боты и отчёты не получают доступ к настройкам, записи
 	// и рекламной воронке.
 	AnalystAccessToken string
+	// StatusToken — bearer для /api/health и /api/health/integrations:
+	// подробный health видит только монитор статуса, не публика.
+	StatusToken string
 
 	OpenRouterAPIKey string
 	OpenRouterModel  string
@@ -146,6 +149,7 @@ func Load() Config {
 		AdsPass:                    os.Getenv("ADS_PASS"),
 		AdsAccessToken:             os.Getenv("ADS_ACCESS_TOKEN"),
 		AnalystAccessToken:         os.Getenv("ANALYST_ACCESS_TOKEN"),
+		StatusToken:                os.Getenv("STATUS_TOKEN"),
 		OpenRouterAPIKey:           os.Getenv("OPENROUTER_API_KEY"),
 		OpenRouterModel:            getenv("OPENROUTER_MODEL", "openai/gpt-4o"),
 		OpenRouterProxy:            os.Getenv("OPENROUTER_PROXY"),
@@ -200,6 +204,13 @@ func Load() Config {
 		VKGoal:                     getenv("VK_GOAL", "purchase"),
 	}
 	c.UnitPayNotifySecretKey = os.Getenv("UNITPAY_NOTIFY_SECRET_KEY")
+	// .env на сервере правится руками, а deploy-ключ умеет только rrsync.
+	// Поэтому CI кладёт токен файлом в incoming, а сервер читает его при старте.
+	if c.StatusToken == "" {
+		if b, err := os.ReadFile(getenv("STATUS_TOKEN_FILE", "/opt/mezmo-com/incoming/STATUS_TOKEN")); err == nil {
+			c.StatusToken = strings.TrimSpace(string(b))
+		}
+	}
 	return c
 }
 

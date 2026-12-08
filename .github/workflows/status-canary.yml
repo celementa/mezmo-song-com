@@ -1,0 +1,32 @@
+name: Status canary
+
+# Ночной бесплатный сквозной тест: заглушки ЮKassa/Kie/OpenRouter, настоящий
+# Go-сервер, реальная запись в SQLite. Ни денег, ни токенов генерации.
+# Результат уходит в статус-хаб WebBuddies (если задан секрет).
+on:
+  schedule:
+    - cron: '0 1 * * *' # 04:00 МСК
+  workflow_dispatch:
+
+concurrency:
+  group: status-canary
+  cancel-in-progress: false
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Unit tests
+        run: go test ./internal/... ./cmd/...
+
+      - name: Free end-to-end
+        env:
+          STATUS_INGEST_URL: https://webbuddies.ru
+          STATUS_INGEST_TOKEN: ${{ secrets.STATUS_INGEST_TOKEN }}
+        run: scripts/e2e-stand.sh

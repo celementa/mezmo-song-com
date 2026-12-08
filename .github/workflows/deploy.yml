@@ -39,6 +39,8 @@ jobs:
       # Статический бинарь: modernc/sqlite без CGo, на Ubuntu 20.04 с её glibc
       # он запускается как есть.
       - name: Build backend
+        env:
+          STATUS_TOKEN: ${{ secrets.STATUS_TOKEN }}
         run: |
           mkdir -p release
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
@@ -46,6 +48,11 @@ jobs:
             -o release/server ./cmd/server
           cp -r data/prompts release/prompts
           echo "${GITHUB_SHA}" > release/BUILD
+          # Секрет статус-монитора: .env руками, deploy-ключ без шелла.
+          # Файл остаётся в incoming, сервер читает его при старте.
+          if [ -n "$STATUS_TOKEN" ]; then
+            printf '%s\n' "$STATUS_TOKEN" > release/STATUS_TOKEN
+          fi
 
       # Падает, если в бандл попала аналитика или домен .ru, пропал noindex,
       # canonical на .com, снимок настроек или запрет в robots.txt.
