@@ -149,9 +149,13 @@ func (s *Server) checkGeneration(ctx context.Context) statusComponent {
 		return statusComponent{OK: false, Name: "Генерация песен", Error: err.Error()}
 	}
 	cutoff := time.Now().UTC().Add(-15 * time.Minute).Format(time.RFC3339)
+	// Только свежие заказы: старые paid-заказы без аудио (до генерации/до
+	// появления колонки) не должны держать health красным вечно.
+	recent := time.Now().UTC().Add(-24 * time.Hour).Format(time.RFC3339)
 	var stuck int
 	_ = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM orders
-		WHERE payment_status='paid' AND (audio_urls IS NULL OR audio_urls='' OR audio_urls='[]') AND created_at < ?`, cutoff).Scan(&stuck)
+		WHERE payment_status='paid' AND (audio_urls IS NULL OR audio_urls='' OR audio_urls='[]')
+		  AND created_at < ? AND created_at >= ?`, cutoff, recent).Scan(&stuck)
 	c := statusComponent{OK: stuck == 0, Name: "Генерация песен", LastSuccessAt: last,
 		Details: map[string]any{"stuck_paid": stuck}}
 	if stuck > 0 {
@@ -167,12 +171,13 @@ func (s *Server) checkAnalytics(ctx context.Context) statusComponent {
 		return statusComponent{OK: false, Name: "Серверная аналитика", Error: err.Error()}
 	}
 	cutoff := time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339)
+	recent := time.Now().UTC().Add(-24 * time.Hour).Format(time.RFC3339)
 	var untracked int
 	_ = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM orders
 		WHERE payment_status='paid'
 		  AND (server_tracked_at IS NULL OR server_tracked_at='')
 		  AND (discount_code IS NULL OR discount_code <> 'INTERNAL')
-		  AND created_at < ?`, cutoff).Scan(&untracked)
+		  AND created_at < ? AND created_at >= ?`, cutoff, recent).Scan(&untracked)
 	c := statusComponent{OK: untracked == 0, Name: "Серверная аналитика", LastSuccessAt: last,
 		Details: map[string]any{"untracked_paid": untracked}}
 	if untracked > 0 {
@@ -353,7 +358,19 @@ func probeHTTP(ctx context.Context, url string, headers map[string]string, name 
 func doProbe(req *http.Request, name string) statusComponent {
 	start := time.Now()
 	client := &http.Client{Timeout: 8 * time.Second}
-	resp, err := client.Do(req)
+	var resp *http.Response
+	var err error
+	// DNS у внешних провайдеров изредка мигает: одна повторная попытка убирает
+	// ложные «DNS не разрешается» из статуса.
+	for attempt := 0; attempt < 2; attempt++ {
+		resp, err = client.Do(req)
+		if err == nil {
+			break
+		}
+		if attempt == 0 {
+			time.Sleep(500 * time.Millisecond)
+		}
+	}
 	if err != nil {
 		return statusComponent{OK: false, Name: name, LatencyMS: time.Since(start).Milliseconds(), Error: err.Error()}
 	}
