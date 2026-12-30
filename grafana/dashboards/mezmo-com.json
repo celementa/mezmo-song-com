@@ -32,8 +32,8 @@
       "targets": [
         {
           "refId": "A",
-          "queryText": "SELECT currency AS \"Валюта\", COALESCE(NULLIF(payment_provider,''),'—') AS \"Провайдер\", COALESCE(NULLIF(payment_branch,''),'—') AS \"Ветка\", COUNT(*) AS \"Заказов\", SUM(base_price - COALESCE(discount_amount,0)) AS \"Сумма\", ROUND(AVG(base_price - COALESCE(discount_amount,0)),0) AS \"Средний чек\" FROM orders WHERE payment_status='paid' GROUP BY currency, payment_provider, payment_branch ORDER BY currency, payment_provider",
-          "rawQueryText": "SELECT currency AS \"Валюта\", COALESCE(NULLIF(payment_provider,''),'—') AS \"Провайдер\", COALESCE(NULLIF(payment_branch,''),'—') AS \"Ветка\", COUNT(*) AS \"Заказов\", SUM(base_price - COALESCE(discount_amount,0)) AS \"Сумма\", ROUND(AVG(base_price - COALESCE(discount_amount,0)),0) AS \"Средний чек\" FROM orders WHERE payment_status='paid' GROUP BY currency, payment_provider, payment_branch ORDER BY currency, payment_provider",
+          "queryText": "SELECT currency AS \"Валюта\", COALESCE(NULLIF(payment_provider,''),'—') AS \"Провайдер\", COALESCE(NULLIF(payment_branch,''),'—') AS \"Ветка\", COUNT(*) AS \"Заказов\", SUM(base_price - COALESCE(discount_amount,0)) AS \"Сумма\", ROUND(AVG(base_price - COALESCE(discount_amount,0)),0) AS \"Средний чек\" FROM orders WHERE payment_status='paid' AND COALESCE(flow,'') <> 'prepaid' GROUP BY currency, payment_provider, payment_branch ORDER BY currency, payment_provider",
+          "rawQueryText": "SELECT currency AS \"Валюта\", COALESCE(NULLIF(payment_provider,''),'—') AS \"Провайдер\", COALESCE(NULLIF(payment_branch,''),'—') AS \"Ветка\", COUNT(*) AS \"Заказов\", SUM(base_price - COALESCE(discount_amount,0)) AS \"Сумма\", ROUND(AVG(base_price - COALESCE(discount_amount,0)),0) AS \"Средний чек\" FROM orders WHERE payment_status='paid' AND COALESCE(flow,'') <> 'prepaid' GROUP BY currency, payment_provider, payment_branch ORDER BY currency, payment_provider",
           "queryType": "table",
           "timeColumns": []
         }
@@ -63,8 +63,8 @@
       "targets": [
         {
           "refId": "A",
-          "queryText": "SELECT substr(created_at,1,10) AS \"День\", currency AS \"Валюта\", COALESCE(NULLIF(payment_provider,''),'—') AS \"Провайдер\", COUNT(*) AS \"Заказов\", SUM(CASE WHEN payment_status='paid' THEN 1 ELSE 0 END) AS \"Оплачено\", SUM(CASE WHEN payment_status='paid' THEN base_price - COALESCE(discount_amount,0) ELSE 0 END) AS \"Выручка\" FROM orders GROUP BY 1,2,3 ORDER BY 1 DESC, 2, 3",
-          "rawQueryText": "SELECT substr(created_at,1,10) AS \"День\", currency AS \"Валюта\", COALESCE(NULLIF(payment_provider,''),'—') AS \"Провайдер\", COUNT(*) AS \"Заказов\", SUM(CASE WHEN payment_status='paid' THEN 1 ELSE 0 END) AS \"Оплачено\", SUM(CASE WHEN payment_status='paid' THEN base_price - COALESCE(discount_amount,0) ELSE 0 END) AS \"Выручка\" FROM orders GROUP BY 1,2,3 ORDER BY 1 DESC, 2, 3",
+          "queryText": "SELECT substr(created_at,1,10) AS \"День\", currency AS \"Валюта\", COALESCE(NULLIF(payment_provider,''),'—') AS \"Провайдер\", COUNT(*) AS \"Заказов\", SUM(CASE WHEN payment_status='paid' THEN 1 ELSE 0 END) AS \"Оплачено\", SUM(CASE WHEN payment_status='paid' THEN base_price - COALESCE(discount_amount,0) ELSE 0 END) AS \"Выручка\" FROM orders WHERE COALESCE(flow,'') <> 'prepaid' GROUP BY 1,2,3 ORDER BY 1 DESC, 2, 3",
+          "rawQueryText": "SELECT substr(created_at,1,10) AS \"День\", currency AS \"Валюта\", COALESCE(NULLIF(payment_provider,''),'—') AS \"Провайдер\", COUNT(*) AS \"Заказов\", SUM(CASE WHEN payment_status='paid' THEN 1 ELSE 0 END) AS \"Оплачено\", SUM(CASE WHEN payment_status='paid' THEN base_price - COALESCE(discount_amount,0) ELSE 0 END) AS \"Выручка\" FROM orders WHERE COALESCE(flow,'') <> 'prepaid' GROUP BY 1,2,3 ORDER BY 1 DESC, 2, 3",
           "queryType": "table",
           "timeColumns": []
         }

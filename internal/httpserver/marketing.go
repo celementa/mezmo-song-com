@@ -58,6 +58,9 @@ func (s *Server) marketingOrder(orderID string, fields map[string]string) {
 	if !s.unisender().Enabled() {
 		return
 	}
+	if o, err := store.GetOrder(context.Background(), s.DB, orderID); err == nil && partnerOf(o) != "" {
+		return
+	}
 	s.marketingContact(extractCustomerEmail(orderID, s.DB), fields)
 }
 
@@ -83,6 +86,10 @@ func (s *Server) marketingEvent(orderID, eventType string) {
 	o, err := store.GetOrder(context.Background(), s.DB, orderID)
 	if err != nil {
 		log.Printf("[marketing] event=%s order=%s get order err=%v", eventType, orderID, err)
+		return
+	}
+	// Партнёрские заказы (QR-стикеры) — не наша реклама и не наша база.
+	if partnerOf(o) != "" {
 		return
 	}
 	email := strings.ToLower(extractCustomerEmail(orderID, s.DB))

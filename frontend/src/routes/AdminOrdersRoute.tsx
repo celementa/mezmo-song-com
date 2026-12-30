@@ -132,7 +132,7 @@ type AdminOrder = {
   subscriptionPrice: number
   subscriptionStatus: string | null
   subscriptionPayments: { count: number; firstAt: string | null; lastFlow: string | null }
-  paymentKind: 'one_time' | 'one_time_subscribed' | 'subscription_song' | 'internal' | 'free'
+  paymentKind: 'one_time' | 'one_time_subscribed' | 'subscription_song' | 'internal' | 'free' | 'partner'
   paymentProvider: string | null
   paymentBranch: string | null
   currency: 'RUB' | 'USD'
@@ -233,6 +233,7 @@ const FLOW_LABEL: Record<string, StatusMeta> = {
   'variant4-500-750s': { text: 'variant4-500-750s', cls: 'bg-purple-100 text-purple-700', hint: 'Оплата в начале (/create v2): разовая $19 / подписка $15' },
   v1: { text: '/create v1', cls: 'bg-purple-100 text-purple-700', hint: 'Воронка /create v1 без плеча (открыта по ?v=1) — песня до оплаты' },
   v2: { text: '/create v2', cls: 'bg-purple-100 text-purple-700', hint: 'Воронка /create v2 без плеча (открыта по ?v=2) — оплата в начале' },
+  prepaid: { text: 'QR-стикер', cls: 'bg-teal-100 text-teal-700', hint: 'Предоплаченный заказ из партнёрской ручки (QR-стикер): генерация стартует после ответов покупателя на /order/{ref}. Тег магазина — в «Откуда»' },
   legacy: { text: 'без воронки', cls: GRAY, hint: 'Заказ создан не из воронки (API, админка)' },
   stems: { text: 'стемы', cls: 'bg-sky-100 text-sky-700', hint: 'Отдельный заказ-апсейл на стемы к родительской песне' },
 }
@@ -286,6 +287,7 @@ function MoneyCell({ o }: { o: AdminOrder }) {
     )
   }
   if (o.paymentKind === 'internal') return <div className="text-xs text-gray-500">тестовый, без оплаты</div>
+  if (o.paymentKind === 'partner') return <div className="text-xs text-gray-500">по QR-стикеру, офлайн-предоплата</div>
   if (o.paymentKind === 'free') return <div className="text-xs text-gray-500">бесплатно</div>
   return (
     <div className="text-xs">
@@ -350,6 +352,14 @@ function PriceCell({ o }: { o: AdminOrder }) {
       <div>
         <div>{money(o.basePrice, o.currency)}</div>
         <div className="text-xs text-gray-400">тестовый</div>
+      </div>
+    )
+  }
+  if (o.discountCode === 'PARTNER') {
+    return (
+      <div>
+        <div>{money(o.basePrice, o.currency)}</div>
+        <div className="text-xs text-gray-400">по QR-стикеру</div>
       </div>
     )
   }

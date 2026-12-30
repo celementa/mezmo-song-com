@@ -60,6 +60,29 @@ UnitPay подписок нет, пока их служба безопаснос
 получена» со ссылкой на продолжение (`needs_story`). Генерация ждёт анкету
 (`POST /api/orders/{id}/config`).
 
+### Партнёрская ручка QR-стикеров
+
+`POST /api/partner/orders` (`internal/httpserver/partner.go`) создаёт предоплаченный
+заказ без анкеты и отдаёт подписанную ссылку `/order/{ref}` для QR-кода (наклейки на
+букеты и т.п.). Заказ: `payment_status=paid`, `status=created`, `flow=prepaid`,
+`base_price=0`, `discount_code=PARTNER`, `language=en` по умолчанию. Пока анкета пуста,
+`/status` отдаёт `needsBrief: true` → страница заказа рисует `PartnerBrief` (те же
+экраны, что у `/create`); `POST /api/orders/{ref}/config` запускает генерацию.
+
+- **Доступ:** роль `partner` (`PARTNER_USER`/`PARTNER_PASS`, HTTP Basic Auth) — только
+  эта ручка; админка и `/api/admin/*` недоступны, админские креды тоже принимаются.
+  Если креды пусты — 503. На сервере их можно задать в `.env` или файлами
+  `PARTNER_USER`/`PARTNER_PASS` в `/opt/mezmo-com/incoming` (их кладёт CI из secrets).
+- **Запрос:** `{"tag":"<id магазина>","lang":"en|ru"}` (`tag` обязателен до 64
+  символов, `lang` по умолчанию `en`). Тег пишется в `orders.attribution` как
+  `{"ref":"<tag>"}` — в `/admin/orders` колонка «Откуда» показывает `ref:<tag>`.
+- **Ответ:** `{"orderId":"<ref>","url":"https://mezmo-song.com/en/order/<ref>","tag":"...","lang":"en"}`.
+- Партнёрские заказы (`partnerOf`) не получают задержку доставки, апсейлы, письма и
+  события Unisender; `purchase_tracked_at`/`server_tracked_at` ставятся сразу, поэтому
+  конверсии в аналитику не уходят. В `/admin/analytics` они исключены (`base_price=0`),
+  в Grafana основные панели их не считают (`COALESCE(flow,'') <> 'prepaid'`).
+- **Гайд для заказчика:** `PARTNER-QR-API.md`.
+
 ## Оплата: UnitPay
 
 `internal/payment/unitpay.go` (клиент API), `internal/httpserver/unitpay.go`

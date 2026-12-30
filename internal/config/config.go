@@ -25,6 +25,13 @@ type Config struct {
 	AdsPass string
 	// AdsAccessToken opens /admin/ads by link, without typing credentials.
 	AdsAccessToken string
+	// PartnerUser/PartnerPass — партнёрская учётка для ручки предоплаченных
+	// заказов (POST /api/partner/orders, QR-стикеры). К админке доступа не даёт:
+	// только эта ручка (см. adminAuth). В .env на сервере может не быть — тогда
+	// читается файлом из incoming (PARTNER_USER_FILE/PARTNER_PASS_FILE), как
+	// STATUS_TOKEN: deploy-ключ умеет только rrsync.
+	PartnerUser string
+	PartnerPass string
 	// AnalystAccessToken — read-only Bearer-токен для /api/admin/analytics и
 	// /api/admin/orders: боты и отчёты не получают доступ к настройкам, записи
 	// и рекламной воронке.
@@ -148,6 +155,8 @@ func Load() Config {
 		AdsUser:                    os.Getenv("ADS_USER"),
 		AdsPass:                    os.Getenv("ADS_PASS"),
 		AdsAccessToken:             os.Getenv("ADS_ACCESS_TOKEN"),
+		PartnerUser:                os.Getenv("PARTNER_USER"),
+		PartnerPass:                os.Getenv("PARTNER_PASS"),
 		AnalystAccessToken:         os.Getenv("ANALYST_ACCESS_TOKEN"),
 		StatusToken:                os.Getenv("STATUS_TOKEN"),
 		OpenRouterAPIKey:           os.Getenv("OPENROUTER_API_KEY"),
@@ -209,6 +218,18 @@ func Load() Config {
 	if c.StatusToken == "" {
 		if b, err := os.ReadFile(getenv("STATUS_TOKEN_FILE", "/opt/mezmo-com/incoming/STATUS_TOKEN")); err == nil {
 			c.StatusToken = strings.TrimSpace(string(b))
+		}
+	}
+	// То же для партнёрских кредов QR-ручки: .env руками, CI кладёт файлы в
+	// incoming, сервер читает их при старте.
+	if c.PartnerUser == "" {
+		if b, err := os.ReadFile(getenv("PARTNER_USER_FILE", "/opt/mezmo-com/incoming/PARTNER_USER")); err == nil {
+			c.PartnerUser = strings.TrimSpace(string(b))
+		}
+	}
+	if c.PartnerPass == "" {
+		if b, err := os.ReadFile(getenv("PARTNER_PASS_FILE", "/opt/mezmo-com/incoming/PARTNER_PASS")); err == nil {
+			c.PartnerPass = strings.TrimSpace(string(b))
 		}
 	}
 	return c

@@ -85,6 +85,9 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/admin/emails", s.handleAdminEmailsGet)
 	mux.HandleFunc("PUT /api/admin/emails", s.handleAdminEmailsPut)
 	mux.HandleFunc("GET /api/admin/emails/log", s.handleAdminEmailLog)
+	// Партнёрская ручка предоплаченных заказов (QR-стикеры). Доступ — роль
+	// partner (PARTNER_USER/PARTNER_PASS), см. cmd/server/adminauth.go.
+	mux.HandleFunc("POST /api/partner/orders", s.handlePartnerOrders)
 	s.registerFlow(mux)
 	mux.HandleFunc("POST /api/webhooks/yookassa", s.handleYooWebhook)
 	mux.HandleFunc("POST /api/webhooks/stripe", s.handleStripeWebhook)
@@ -1297,7 +1300,11 @@ func (s *Server) handlePublicOrderStatus(w http.ResponseWriter, r *http.Request)
 		"upsellInvoiceUrl":         nil,
 		"themeSlug":                nullStr(o.ThemeSlug.String),
 		"flow":                     nullStr(o.Flow.String),
-		"funnelStage":              nullStr(o.FunnelStage.String),
+		// Партнёрский заказ (QR-стикер): оплачен офлайн, апсейлов и отбивок
+		// покупки нет; needsBrief — страница показывает анкету PartnerBrief.
+		"partner":     nullStr(partnerOf(o)),
+		"needsBrief":  partnerOf(o) != "" && o.PaymentStatus == store.PaymentPaid && o.Status == "created" && !hasSongConfig(o),
+		"funnelStage": nullStr(o.FunnelStage.String),
 		"extras": map[string]any{
 			"prices":   extraPrices,
 			"selected": store.ExtrasSelected(o),

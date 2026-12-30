@@ -41,6 +41,8 @@ jobs:
       - name: Build backend
         env:
           STATUS_TOKEN: ${{ secrets.STATUS_TOKEN }}
+          PARTNER_USER: ${{ secrets.PARTNER_USER }}
+          PARTNER_PASS: ${{ secrets.PARTNER_PASS }}
         run: |
           mkdir -p release
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
@@ -52,6 +54,14 @@ jobs:
           # Файл остаётся в incoming, сервер читает его при старте.
           if [ -n "$STATUS_TOKEN" ]; then
             printf '%s\n' "$STATUS_TOKEN" > release/STATUS_TOKEN
+          fi
+          # Партнёрские креды QR-ручки — тем же способом: сервер читает файлы
+          # из incoming при старте (internal/config/config.go).
+          if [ -n "$PARTNER_USER" ]; then
+            printf '%s\n' "$PARTNER_USER" > release/PARTNER_USER
+          fi
+          if [ -n "$PARTNER_PASS" ]; then
+            printf '%s\n' "$PARTNER_PASS" > release/PARTNER_PASS
           fi
 
       # Падает, если в бандл попала аналитика или домен .ru, пропал noindex,

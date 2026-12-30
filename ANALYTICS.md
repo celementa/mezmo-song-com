@@ -133,6 +133,12 @@ access token; test event code — только для отладки.
   складываются. Панели выручки без разбивки по валюте считаются некорректными.
 - `orders.payment_branch` (`ru`/`intl`) — разрез воронки по выбранному способу
   оплаты.
+- Партнёрские QR-заказы (`flow = 'prepaid'`, `discount_code = 'PARTNER'`,
+  `base_price = 0`) — офлайн-предоплата, не наша реклама и не наша выручка:
+  `partner` в `/status` отключает браузерный `purchase`, Unisender их
+  пропускает, `/admin/analytics` исключает (`base_price = 0`), а основные
+  панели Grafana — фильтром `COALESCE(flow,'') <> 'prepaid'`. Тег магазина из
+  `attribution.ref` виден в `/admin/orders` как `ref:<тег>`.
 
 ## 7. Проверка
 

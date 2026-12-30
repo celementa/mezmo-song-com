@@ -26,6 +26,7 @@ const (
 	PaymentKindSubscriptionSong = "subscription_song" // песня по подписке, по заказу денег нет
 	PaymentKindInternal         = "internal"          // тестовый заказ из админки
 	PaymentKindFree             = "free"              // цена 0 без подписки (промо)
+	PaymentKindPartner          = "partner"           // предоплаченный QR-заказ партнёра
 )
 
 // PaymentKindOneTimeSubscribed — заказ оплачен деньгами, а после оплаты человек
@@ -93,6 +94,8 @@ func (s *Server) adminOrderRow(ctx context.Context, o store.Order) adminOrderRow
 		}
 	case o.DiscountCode.Valid && o.DiscountCode.String == "INTERNAL":
 		row.paymentKind = PaymentKindInternal
+	case o.DiscountCode.Valid && o.DiscountCode.String == PartnerDiscountCode:
+		row.paymentKind = PaymentKindPartner
 	case orderFinalPrice(o) <= 0:
 		row.paymentKind = PaymentKindFree
 	default:

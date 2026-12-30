@@ -17,7 +17,10 @@ package main
 //	           заказы и аналитика с данными клиентов им недоступны;
 //	analyst  — ANALYST_ACCESS_TOKEN в Authorization: Bearer, только чтение
 //	           аналитики и заказов. Токен нужен ботам и отчётам и не даёт
-//	           доступа к настройкам и записи.
+//	           доступа к настройкам и записи;
+//	partner  — PARTNER_USER / PARTNER_PASS, только ручка предоплаченных заказов
+//	           POST /api/partner/orders (QR-стикеры партнёров). К админке и
+//	           данным клиентов доступа не даёт.
 //
 // Basic Auth продолжает приниматься, если его прислали явно (curl, скрипты),
 // но браузер к нему сам уже не перейдёт.
@@ -45,13 +48,16 @@ const (
 	roleAdmin   = "admin"
 	roleAds     = "ads"
 	roleAnalyst = "analyst"
+	// rolePartner — ручка предоплаченных заказов (QR-стикеры): только одна ручка.
+	rolePartner = "partner"
 
-	adsPagePath   = "/admin/ads"
-	adsDraftPath  = "/api/admin/orders/draft"
-	analystHome   = "/admin/analytics"
-	loginPath     = "/admin/login"
-	logoutPath    = "/admin/logout"
-	adsTokenParam = "k"
+	adsPagePath       = "/admin/ads"
+	adsDraftPath      = "/api/admin/orders/draft"
+	partnerOrdersPath = "/api/partner/orders"
+	analystHome       = "/admin/analytics"
+	loginPath         = "/admin/login"
+	logoutPath        = "/admin/logout"
+	adsTokenParam     = "k"
 
 	sessionCookie = "admin_session"
 	sessionTTL    = 90 * 24 * time.Hour
@@ -80,6 +86,13 @@ func analystScoped(method, p string) bool {
 		return true
 	}
 	return false
+}
+
+// partnerScoped reports whether a path belongs to the partner API: только
+// создание предоплаченных заказов. Админские разделы и страницы заказов
+// партнёрским кредам недоступны.
+func partnerScoped(p string) bool {
+	return p == partnerOrdersPath
 }
 
 // sessionValue derives the cookie payload for a role from the secret that grants
@@ -128,6 +141,8 @@ func basicAuthRole(cfg config.Config, r *http.Request) string {
 		return roleAdmin
 	case match(cfg.AdsUser, cfg.AdsPass):
 		return roleAds
+	case match(cfg.PartnerUser, cfg.PartnerPass):
+		return rolePartner
 	}
 	return ""
 }
@@ -214,6 +229,8 @@ func roleAllows(role, method, p string) bool {
 		return analystScoped(method, p)
 	case roleAds:
 		return adsScoped(p)
+	case rolePartner:
+		return partnerScoped(p)
 	}
 	return false
 }
@@ -251,6 +268,10 @@ func homeFor(role string) string {
 		return adsPagePath
 	case roleAnalyst:
 		return analystHome
+	case rolePartner:
+		// У партнёрской роли нет страниц в админке — отправляем на сайт, иначе
+		// редирект вернул бы её на /admin/orders и зациклился.
+		return "/"
 	}
 	return "/admin/orders"
 }
@@ -455,6 +476,31 @@ func adminAuth(cfg config.Config, next http.Handler) http.Handler {
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
+
+		// Партнёрская ручка — отдельная ветка: свои креды и только одна ручка.
+		// Партнёрский пароль никогда не открывает /admin* и /api/admin/*, а
+		// админские креды принимаются и здесь, чтобы ручку можно было проверить
+		// из консоли без отдельного аккаунта.
+		if strings.HasPrefix(p, "/api/partner/") {
+			role := requestRole(cfg, r)
+			if cfg.PartnerUser == "" || cfg.PartnerPass == "" {
+				if role == roleAdmin {
+					w.Header().Set("X-Admin-Role", role)
+					next.ServeHTTP(w, r)
+					return
+				}
+				http.Error(w, "partner api disabled: set PARTNER_USER and PARTNER_PASS", http.StatusServiceUnavailable)
+				return
+			}
+			if roleAllows(role, r.Method, p) {
+				w.Header().Set("X-Admin-Role", role)
+				next.ServeHTTP(w, r)
+				return
+			}
+			writeUnauthorized(w)
+			return
+		}
+
 		isAPI := strings.HasPrefix(p, "/api/admin/")
 		if !strings.HasPrefix(p, "/admin") && !isAPI {
 			next.ServeHTTP(w, r)
@@ -476,13 +522,7 @@ func adminAuth(cfg config.Config, next http.Handler) http.Handler {
 			return
 		}
 
-		role := sessionRole(cfg, r)
-		if role == "" {
-			role = basicAuthRole(cfg, r)
-		}
-		if role == "" {
-			role = bearerRole(cfg, r)
-		}
+		role := requestRole(cfg, r)
 		if roleAllows(role, r.Method, p) {
 			// Роль — фронту: кабинет партнёра прячет навигацию по разделам admin.
 			w.Header().Set("X-Admin-Role", role)
@@ -491,9 +531,7 @@ func adminAuth(cfg config.Config, next http.Handler) http.Handler {
 		}
 
 		if isAPI {
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+			writeUnauthorized(w)
 			return
 		}
 		if role != "" {
@@ -503,4 +541,23 @@ func adminAuth(cfg config.Config, next http.Handler) http.Handler {
 		}
 		http.Redirect(w, r, loginPath+"?next="+url.QueryEscape(p), http.StatusSeeOther)
 	})
+}
+
+// requestRole — роль запроса из сессионной куки, Basic Auth или Bearer-токена.
+func requestRole(cfg config.Config, r *http.Request) string {
+	if role := sessionRole(cfg, r); role != "" {
+		return role
+	}
+	if role := basicAuthRole(cfg, r); role != "" {
+		return role
+	}
+	return bearerRole(cfg, r)
+}
+
+// writeUnauthorized — 401 JSON без WWW-Authenticate: браузерный диалог Basic
+// Auth не должен всплывать (см. комментарий в шапке файла).
+func writeUnauthorized(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusUnauthorized)
+	_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
 }

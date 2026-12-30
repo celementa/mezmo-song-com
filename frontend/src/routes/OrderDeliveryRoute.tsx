@@ -9,6 +9,7 @@ import type { Loose } from '@/lib/loose'
 import { runOrderPurchaseTracking } from '@/features/analytics/purchaseTracking'
 import { DeliveryHeldScreen, PostPaymentUpsell } from '@/flow/PostPaymentUpsell'
 import { canSellSubscription } from '@/features/payment/capabilities'
+import { PartnerBrief } from '@/routes/create/PartnerBrief'
 import { upsellAlreadySeen } from '@/flow/upsellSeen'
 import { fmtCurrency } from '@/routes/config/utils'
 import { intlLocale, useTr } from '@/lib/lang'
@@ -114,6 +115,10 @@ type OrderStatus = {
   /** Провайдер, которым оплачен заказ: от него зависит, можно ли оформить подписку. */
   provider?: string | null
   speedupPurchased?: boolean
+  /** Заказ оплачен у партнёра (QR-стикер): апсейлов и отбивок покупки нет. */
+  partner?: string | null
+  /** Партнёрский заказ без анкеты — страница показывает вопросы о получателе. */
+  needsBrief?: boolean
 }
 
 type UnlockedOrder = {
@@ -853,6 +858,8 @@ export function OrderDeliveryRoute() {
     if (orderStatus.status !== 'created') return
     // Never auto-confirm orders that haven't been paid yet
     if (orderStatus.paymentStatus === 'pending') return
+    // Партнёрский заказ (QR-стикер) ждёт анкету: генерацию запустит её отправка (/config).
+    if (orderStatus.needsBrief) return
     if (hasAutoConfirmed.current) return
     hasAutoConfirmed.current = true
 
@@ -879,6 +886,8 @@ export function OrderDeliveryRoute() {
     if (orderStatus.status === 'created') return
     if (orderStatus.paymentStatus === 'pending') return
     if (orderStatus.purchaseTrackedAt) return
+    // Деньги партнёрского заказа (QR-стикер) прошли офлайн и не с нашей рекламы.
+    if (orderStatus.partner) return
     hasFiredPurchaseTracking.current = true
     void runOrderPurchaseTracking(orderStatus)
   }, [orderStatus])
@@ -889,6 +898,8 @@ export function OrderDeliveryRoute() {
   // человек видел «Ожидается оплата» до перезагрузки, даже когда деньги прошли.
   useEffect(() => {
     if (!orderId || !orderStatus) return
+    // Пока анкета не заполнена, опрашивать нечего — страница показывает форму.
+    if (orderStatus.needsBrief) return
     const isProcessing = orderStatus.status === 'processing' || orderStatus.status === 'created' || orderStatus.status === 'failed'
     const isPendingPayment = orderStatus.paymentStatus === 'pending'
     if (!isProcessing && !isRevisionPending && !isPendingPayment) return
@@ -1036,12 +1047,20 @@ export function OrderDeliveryRoute() {
     )
   }
 
+  // Партнёрский заказ (QR-стикер): песня уже оплачена, но вопросов о получателе
+  // ещё не было — их задаёт эта страница. После /config генерация стартует сама,
+  // и та же ссылка показывает прогресс, а затем готовую песню.
+  if (orderStatus?.needsBrief && orderId) {
+    return <PartnerBrief orderRef={orderId} onDone={() => void refreshOrders()} />
+  }
+
   // Шаги 11–12: апсейл подписки и стемов сразу после оплаты. Только для заказов
   // нового флоу (flowVariant задан) и не для самих заказов-апсейлов.
   const showPostPaymentUpsell =
     Boolean(orderId) &&
     orderStatus?.paymentStatus === 'paid' &&
     Boolean(orderStatus?.flowVariant) &&
+    !orderStatus?.partner &&
     !orderStatus?.upsellKind &&
     !orderStatus?.subscribed &&
     !upsellDone &&

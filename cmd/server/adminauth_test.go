@@ -190,3 +190,78 @@ func TestAdminAuthAllowsAnalystReadOnly(t *testing.T) {
 		t.Fatalf("admin basic auth: status = %d, want 200", rec.Code)
 	}
 }
+
+func TestAdminAuthPartnerScope(t *testing.T) {
+	cfg := config.Config{
+		AdminUser:    "admin",
+		AdminPass:    "admin-pass",
+		AdsUser:      "ads",
+		AdsPass:      "ads-pass",
+		PartnerUser:  "partner",
+		PartnerPass:  "partner-pass",
+		PublicAppURL: "http://localhost:8080",
+	}
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	handler := adminAuth(cfg, next)
+
+	cases := []struct {
+		name       string
+		method     string
+		path       string
+		user, pass string
+		want       int
+	}{
+		{"partner can create orders", http.MethodPost, "/api/partner/orders", "partner", "partner-pass", http.StatusOK},
+		{"admin can use partner api", http.MethodPost, "/api/partner/orders", "admin", "admin-pass", http.StatusOK},
+		{"partner cannot reach admin api", http.MethodGet, "/api/admin/orders", "partner", "partner-pass", http.StatusUnauthorized},
+		{"partner cannot reach analytics", http.MethodGet, "/api/admin/analytics", "partner", "partner-pass", http.StatusUnauthorized},
+		{"partner redirected out of admin pages", http.MethodGet, "/admin/orders", "partner", "partner-pass", http.StatusSeeOther},
+		{"ads cannot use partner api", http.MethodPost, "/api/partner/orders", "ads", "ads-pass", http.StatusUnauthorized},
+		{"wrong partner password", http.MethodPost, "/api/partner/orders", "partner", "nope", http.StatusUnauthorized},
+		{"no credentials", http.MethodPost, "/api/partner/orders", "", "", http.StatusUnauthorized},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			if tc.user != "" {
+				req.SetBasicAuth(tc.user, tc.pass)
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d, body=%s", rec.Code, tc.want, rec.Body.String())
+			}
+		})
+	}
+}
+
+// Без PARTNER_USER/PARTNER_PASS ручка партнёров закрыта (503), но админские
+// креды по-прежнему могут её вызвать.
+func TestAdminAuthPartnerDisabledWithoutCreds(t *testing.T) {
+	cfg := config.Config{
+		AdminUser:    "admin",
+		AdminPass:    "admin-pass",
+		PublicAppURL: "http://localhost:8080",
+	}
+	handler := adminAuth(cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodPost, "/api/partner/orders", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("without creds: status = %d, want 503", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/partner/orders", nil)
+	req.SetBasicAuth("admin", "admin-pass")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin without partner creds: status = %d, want 200", rec.Code)
+	}
+}
